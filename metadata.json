@@ -1,0 +1,7 @@
+{
+  "name": "Remix AlertaPy",
+  "description": "Alertas meteorológicas en tiempo real, radar en vivo, sirena de emergencia y notificaciones push personalizadas para Paraguay: tormentas, raudales, tornados, ráfagas de viento y peligro de electrocución.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}

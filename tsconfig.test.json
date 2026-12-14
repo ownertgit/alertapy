@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "outDir": ".tmp-tests",
+    "rootDir": "."
+  },
+  "include": [
+    "tests/**/*.ts",
+    "src/services/hazardEvaluator.ts",
+    "src/services/atmosphericEvaluators.ts",
+    "src/services/weatherUtils.ts",
+    "src/services/weatherTypes.ts",
+    "src/services/pushService.ts",
+    "src/services/alertDispatchState.ts",
+    "src/services/openMeteoValidator.ts",
+    "src/hooks/usePreferences.ts",
+    "src/lib/severity.ts",
+    "src/data/paraguayRegions.ts"
+  ]
+}
