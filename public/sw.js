@@ -1,4 +1,6 @@
 const CACHE_NAME = 'alertapy-__BUILD_HASH__';
+const DATA_CACHE_NAME = 'alertapy-runtime-data-v1';
+
 const CORE_ASSETS = [
   '/offline.html',
   '/manifest.json',
@@ -18,19 +20,44 @@ const CORE_ASSETS = [
   '/fonts/plus-jakarta-sans-normal-latin-8.woff2',
 ];
 
+// Topes de cuota para almacenamiento en caché de datos y tiles (Fase 6)
+const MAX_DATA_CACHE_ITEMS = 90;
+const OPEN_METEO_TTL_MS = 15 * 60 * 1000; // 15 minutos de frescura
+const RAINVIEWER_TTL_MS = 6 * 60 * 1000;  // 6 minutos para cuadros radar
+
+/**
+ * Poda FIFO de la caché para respetar el tope de almacenamiento y evitar consumo excesivo en móviles.
+ */
+async function trimCache(cacheName, maxItems) {
+  try {
+    const cache = await caches.open(cacheName);
+    const keys = await cache.keys();
+    if (keys.length > maxItems) {
+      const itemsToDelete = keys.slice(0, keys.length - maxItems);
+      await Promise.all(itemsToDelete.map((req) => cache.delete(req)));
+    }
+  } catch {
+    // Errores de caché no bloquean la aplicación
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(CORE_ASSETS))
+      .catch(() => {})
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
+  const allowedCaches = [CACHE_NAME, DATA_CACHE_NAME];
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+        Promise.all(keys.filter((k) => !allowedCaches.includes(k)).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
   );
@@ -40,7 +67,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
 
-  // Never intercept or cache Vite dev/source modules so edits always load fresh
+  // Nunca interceptar ni cachear módulos Vite en desarrollo
   if (
     url.origin === self.location.origin &&
     (url.pathname.startsWith('/src/') ||
@@ -52,23 +79,85 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for live weather & air-quality APIs with offline cache fallback
+  // 1. Telemetría y pronóstico Open-Meteo: Network-First con fallback a caché y encabezado de frescura
   if (url.hostname.includes('open-meteo.com')) {
     event.respondWith(
       fetch(event.request)
-        .then((res) => {
+        .then(async (res) => {
           if (res && res.status === 200) {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            const cache = await caches.open(DATA_CACHE_NAME);
+            const headers = new Headers(clone.headers);
+            headers.set('x-alertapy-cached-at', String(Date.now()));
+            headers.set('x-alertapy-ttl-ms', String(OPEN_METEO_TTL_MS));
+            const blob = await clone.blob();
+            await cache.put(event.request, new Response(blob, { status: clone.status, headers }));
+            void trimCache(DATA_CACHE_NAME, MAX_DATA_CACHE_ITEMS);
           }
           return res;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          return Response.error();
+        })
     );
     return;
   }
 
-  // Network-first for navigation with cached page or offline fallback
+  // 2. Metadatos de RainViewer: Network-First con caché controlada
+  if (url.hostname.includes('rainviewer.com') && url.pathname.includes('weather-maps.json')) {
+    event.respondWith(
+      fetch(event.request)
+        .then(async (res) => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            const cache = await caches.open(DATA_CACHE_NAME);
+            const headers = new Headers(clone.headers);
+            headers.set('x-alertapy-cached-at', String(Date.now()));
+            headers.set('x-alertapy-ttl-ms', String(RAINVIEWER_TTL_MS));
+            const blob = await clone.blob();
+            await cache.put(event.request, new Response(blob, { status: clone.status, headers }));
+            void trimCache(DATA_CACHE_NAME, MAX_DATA_CACHE_ITEMS);
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          return Response.error();
+        })
+    );
+    return;
+  }
+
+  // 3. Tiles de mapa base y satélite/radar: Stale-While-Revalidate con límite de cuota
+  if (
+    url.hostname.includes('tilecache.rainviewer.com') ||
+    url.hostname.includes('realearth.ssec.wisc.edu') ||
+    url.hostname.includes('server.arcgisonline.com') ||
+    url.hostname.includes('cartocdn.com')
+  ) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        const fetchPromise = fetch(event.request)
+          .then(async (res) => {
+            if (res && res.status === 200) {
+              const clone = res.clone();
+              const cache = await caches.open(DATA_CACHE_NAME);
+              await cache.put(event.request, clone);
+              void trimCache(DATA_CACHE_NAME, MAX_DATA_CACHE_ITEMS);
+            }
+            return res;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    );
+    return;
+  }
+
+  // 4. Navegación SPA con fallback a offline.html
   if (url.origin === self.location.origin && event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
@@ -89,7 +178,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML & compiled /assets/*
+  // 5. Assets estáticos compilados (/assets/* y entry HTML)
   if (
     url.origin === self.location.origin &&
     (url.pathname === '/' ||
@@ -110,7 +199,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static PWA icons & manifest: stale-while-revalidate
+  // 6. Iconos PWA y fuentes locales: Stale-While-Revalidate
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
@@ -128,13 +217,6 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
-
-/*
- * Sin backend ni servidor VAPID: AlertaPy opera en modo solo cliente.
- * Los avisos del sistema se emiten directamente desde la app abierta mediante
- * ServiceWorkerRegistration.showNotification() / Notification API, por lo que
- * no se registra un listener `push` remoto sin servidor.
- */
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

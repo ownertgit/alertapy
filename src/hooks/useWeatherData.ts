@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatParaguayTime, PARAGUAY_TZ_LABEL } from '../lib/paraguayTime';
 import {
   fetchCustomPointWeather,
   fetchParaguayLiveWeather,
@@ -61,8 +62,8 @@ export function useWeatherData(prefs: UserAlertPreferences) {
     const ageLabel = formatDataAge(ts);
     const timeLabel = lastUpdatedLabelRef.current;
     return reason
-      ? `Datos de caché (${timeLabel} PYST · ${ageLabel}). ${reason}`
-      : `Mostrando reporte guardado en caché (${timeLabel} PYST · ${ageLabel}).`;
+      ? `Datos de caché (${timeLabel} ${PARAGUAY_TZ_LABEL} · ${ageLabel}). ${reason}`
+      : `Mostrando reporte guardado en caché (${timeLabel} ${PARAGUAY_TZ_LABEL} · ${ageLabel}).`;
   }, []);
 
   const loadLiveTelemetry = useCallback(
@@ -137,11 +138,7 @@ export function useWeatherData(prefs: UserAlertPreferences) {
           clearRetryTimer();
           const weatherList = weatherResult.value;
           const now = Date.now();
-          const updatedLabel = new Date(now).toLocaleTimeString('es-PY', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'America/Asuncion',
-          });
+          const updatedLabel = formatParaguayTime(now);
           setRawWeather(weatherList);
           setLastUpdated(updatedLabel);
           lastUpdatedLabelRef.current = updatedLabel;

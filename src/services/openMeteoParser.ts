@@ -1,4 +1,5 @@
 import type { ParaguayDepartment } from '../data/paraguayRegions';
+import { PARAGUAY_TZ_LABEL } from '../lib/paraguayTime';
 import { maxSeverity, type HazardSeverity } from '../lib/severity';
 import type {
   DailyForecastPoint,
@@ -63,7 +64,7 @@ export function parseOpenMeteoItem(
   if (rawTimeStr) {
     const timeMatch = rawTimeStr.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/);
     if (timeMatch) {
-      modelRunTime = `Observación: ${timeMatch[1]} PYST`;
+      modelRunTime = `Corrida Open-Meteo: ${timeMatch[1]} ${PARAGUAY_TZ_LABEL}`;
     }
   }
 

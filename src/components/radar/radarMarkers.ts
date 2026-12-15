@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { windFlowToCompass, type DepartmentWeather } from '../../services/weatherService';
+import { PARAGUAY_TZ_LABEL } from '../../lib/paraguayTime';
 import { SEVERITY_HEX_COLORS, SEVERITY_RANK, SEVERITY_TEXT } from '../../lib/severity';
 import type { RectBox, SatelliteMetricFocus } from './radarTypes';
 
@@ -32,8 +33,8 @@ function boxesIntersect(a: RectBox, b: RectBox): boolean {
 export function buildPopupHtml(dw: DepartmentWeather, hourOffset: number): string {
   const timeTag =
     hourOffset > 0 && dw.hourly[hourOffset]
-      ? `Estimación interpolada de Open-Meteo +${hourOffset}h (${dw.hourly[hourOffset].time} PYST)`
-      : 'Satélite en Vivo · Condición actual';
+      ? `Estimación modelo Open-Meteo +${hourOffset}h (${dw.hourly[hourOffset].time} ${PARAGUAY_TZ_LABEL})`
+      : 'Telemetría local Open-Meteo · Condición actual';
 
   const flowCompass = windFlowToCompass(dw.windDirection);
   const trendSign = (dw.pressureTrend3h ?? 0) > 0 ? '+' : '';

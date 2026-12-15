@@ -11,6 +11,12 @@ import {
 import { RadarLayerManager, type RadarLayerHealthSnapshot } from './RadarLayerManager';
 import { buildPopupHtml } from './radarMarkers';
 import {
+  bearingCompass,
+  calculatePolylineKm,
+  type LayerOpacities,
+  type RulerPoint,
+} from './radarTools';
+import {
   TRANSPARENT_TILE,
   type PrecipitationSource,
   type SatelliteMetricFocus,
@@ -28,9 +34,11 @@ interface UseRadarLeafletParams {
   forecastHourOffset: number;
   timelineMode: TimelineMode;
   showRadarOverlay: boolean;
+  showLightningOverlay: boolean;
   goesFrames: UnifiedTimelineFrame[];
   hasNoaaErr: boolean;
   goesFrameIndex: number;
+  latestGlmTime: string | null;
   radarData: RainViewerData | null;
   radarError: string | null;
   frameIndex: number;
@@ -39,6 +47,15 @@ interface UseRadarLeafletParams {
   customPoint: DepartmentWeather | null;
   onInspectPointRef: MutableRefObject<(lat: number, lon: number) => void>;
   forecastHourOffsetRef: MutableRefObject<number>;
+  initialCenter: [number, number];
+  initialZoom: number;
+  opacities: LayerOpacities;
+  colorblindSafe: boolean;
+  rulerModeRef: MutableRefObject<boolean>;
+  rulerPoints: RulerPoint[];
+  onAddRulerPointRef: MutableRefObject<(lat: number, lon: number) => void>;
+  onMapViewportChangeRef: MutableRefObject<(lat: number, lon: number, zoom: number) => void>;
+  onCursorProbeRef: MutableRefObject<(lat: number, lon: number, containerX: number, containerY: number) => void>;
 }
 
 export function useRadarLeaflet({
@@ -50,9 +67,11 @@ export function useRadarLeaflet({
   forecastHourOffset,
   timelineMode,
   showRadarOverlay,
+  showLightningOverlay,
   goesFrames,
   hasNoaaErr,
   goesFrameIndex,
+  latestGlmTime,
   radarData,
   radarError,
   frameIndex,
@@ -61,6 +80,15 @@ export function useRadarLeaflet({
   customPoint,
   onInspectPointRef,
   forecastHourOffsetRef,
+  initialCenter,
+  initialZoom,
+  opacities,
+  colorblindSafe,
+  rulerModeRef,
+  rulerPoints,
+  onAddRulerPointRef,
+  onMapViewportChangeRef,
+  onCursorProbeRef,
 }: UseRadarLeafletParams) {
   const fieldCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const windCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -69,15 +97,19 @@ export function useRadarLeaflet({
   const baseLayersRef = useRef<L.LayerGroup | null>(null);
   const bordersLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const rulerLayerRef = useRef<L.LayerGroup | null>(null);
   const customMarkerRef = useRef<L.CircleMarker | null>(null);
   const userMarkerRef = useRef<L.CircleMarker | null>(null);
   const popupRef = useRef<L.Popup | null>(null);
   const lastCustomPointIdRef = useRef<string | null>(null);
+  const initialCenterRef = useRef(initialCenter);
+  const initialZoomRef = useRef(initialZoom);
   const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
   const [layerHealth, setLayerHealth] = useState<RadarLayerHealthSnapshot>({
     satellite: 'loading',
     goesRadar: 'idle',
     rainviewer: 'idle',
+    lightning: 'idle',
   });
 
   const openSafePopup = useCallback(
@@ -98,8 +130,8 @@ export function useRadarLeaflet({
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
     const map = L.map(mapContainerRef.current, {
-      center: [-23.5, -57.7],
-      zoom: 6,
+      center: initialCenterRef.current,
+      zoom: initialZoomRef.current,
       minZoom: 5,
       maxZoom: 14,
       zoomControl: false,
@@ -118,9 +150,11 @@ export function useRadarLeaflet({
     const forecastPane = createPane('forecastIrPane', '260');
     createPane('radarMaskPane', '290');
     createPane('radarPane', '300');
+    createPane('lightningPane', '310');
     const windPane = createPane('windPane', '320');
     createPane('refPane', '350');
     createPane('bordersPane', '360');
+    createPane('rulerPane', '380');
 
     const attachCanvas = (pane: HTMLElement) => {
       const c = document.createElement('canvas');
@@ -177,17 +211,51 @@ export function useRadarLeaflet({
     });
 
     markersLayerRef.current = L.layerGroup().addTo(map);
+    rulerLayerRef.current = L.layerGroup().addTo(map);
     popupRef.current = L.popup({ maxWidth: 280, autoPanPaddingTopLeft: [12, 12], autoPanPaddingBottomRight: [12, 16] });
     layerManagerRef.current = new RadarLayerManager(map, setLayerHealth);
     mapRef.current = map;
     map.on('popupopen', () => setIsPopupOpen(true));
     map.on('popupclose', () => setIsPopupOpen(false));
-    map.on('click', (e: L.LeafletMouseEvent) => onInspectPointRef.current(e.latlng.lat, e.latlng.lng));
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      if (rulerModeRef.current) {
+        onAddRulerPointRef.current(e.latlng.lat, e.latlng.lng);
+      } else {
+        onCursorProbeRef.current(e.latlng.lat, e.latlng.lng, e.containerPoint.x, e.containerPoint.y);
+        onInspectPointRef.current(e.latlng.lat, e.latlng.lng);
+      }
+    });
+
+    let probeRaf = 0;
+    let latestMouse: { lat: number; lon: number; x: number; y: number } | null = null;
+    map.on('mousemove', (e: L.LeafletMouseEvent) => {
+      latestMouse = {
+        lat: e.latlng.lat,
+        lon: e.latlng.lng,
+        x: e.containerPoint.x,
+        y: e.containerPoint.y,
+      };
+      if (probeRaf) return;
+      probeRaf = window.requestAnimationFrame(() => {
+        probeRaf = 0;
+        if (latestMouse) {
+          onCursorProbeRef.current(latestMouse.lat, latestMouse.lon, latestMouse.x, latestMouse.y);
+        }
+      });
+    });
+
+    const emitViewport = () => {
+      const c = map.getCenter();
+      onMapViewportChangeRef.current(c.lat, c.lng, map.getZoom());
+    };
+    map.on('moveend', emitViewport);
+    map.on('zoomend', emitViewport);
 
     const observer = new ResizeObserver(() => map.invalidateSize({ animate: false }));
     observer.observe(mapContainerRef.current);
 
     return () => {
+      if (probeRaf) window.cancelAnimationFrame(probeRaf);
       observer.disconnect();
       layerManagerRef.current?.destroy();
       layerManagerRef.current = null;
@@ -197,11 +265,56 @@ export function useRadarLeaflet({
       baseLayersRef.current = null;
       bordersLayerRef.current = null;
       markersLayerRef.current = null;
+      rulerLayerRef.current = null;
       popupRef.current = null;
       fieldCanvasRef.current = null;
       windCanvasRef.current = null;
     };
-  }, [mapContainerRef, onInspectPointRef]);
+  }, [mapContainerRef, onInspectPointRef, rulerModeRef, onAddRulerPointRef, onMapViewportChangeRef, onCursorProbeRef]);
+
+  // Dibujo de regla de medición sobre rulerPane
+  useEffect(() => {
+    const group = rulerLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (rulerPoints.length === 0) return;
+
+    const latLngs = rulerPoints.map((p) => [p.lat, p.lon] as [number, number]);
+    if (latLngs.length >= 2) {
+      L.polyline(latLngs, {
+        pane: 'rulerPane',
+        color: '#22D3EE',
+        weight: 2.5,
+        dashArray: '6 4',
+        opacity: 0.95,
+        interactive: false,
+      }).addTo(group);
+    }
+
+    rulerPoints.forEach((pt, idx) => {
+      const marker = L.circleMarker([pt.lat, pt.lon], {
+        pane: 'rulerPane',
+        radius: 5,
+        color: '#070B12',
+        weight: 2,
+        fillColor: '#22D3EE',
+        fillOpacity: 1,
+        interactive: false,
+      }).addTo(group);
+
+      if (idx === rulerPoints.length - 1 && rulerPoints.length >= 2) {
+        const totalKm = calculatePolylineKm(rulerPoints);
+        const prev = rulerPoints[idx - 1];
+        const compass = bearingCompass(prev.lat, prev.lon, pt.lat, pt.lon);
+        marker.bindTooltip(`${totalKm.toFixed(1)} km · Rumbo ${compass}`, {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -8],
+          className: 'bg-[#070B12] text-cyan-200 border border-cyan-400/60 font-mono text-[11px] font-semibold px-2 py-0.5 rounded shadow',
+        });
+      }
+    });
+  }, [rulerPoints]);
 
   const isLiveMode = timelineMode === 'en_vivo' && forecastHourOffset === 0;
 
@@ -213,8 +326,10 @@ export function useRadarLeaflet({
       activeIndex: goesFrameIndex,
       cacheBucket: satCacheBucket,
       visible: isLiveMode,
+      opacity: opacities.satellite,
+      colorblindSafe,
     });
-  }, [satelliteProduct, goesFrames, goesFrameIndex, satCacheBucket, isLiveMode]);
+  }, [satelliteProduct, goesFrames, goesFrameIndex, satCacheBucket, isLiveMode, opacities.satellite, colorblindSafe]);
 
   // Efecto independiente 2: pool precargado de precipitación satelital GOES-19 NOAA-ERR + Banda 13
   const showGoesRadar =
@@ -230,8 +345,10 @@ export function useRadarLeaflet({
       frames: goesFrames,
       activeIndex: goesFrameIndex,
       visible: showGoesRadar,
+      opacity: opacities.precip,
+      colorblindSafe,
     });
-  }, [goesFrames, goesFrameIndex, showGoesRadar]);
+  }, [goesFrames, goesFrameIndex, showGoesRadar, opacities.precip, colorblindSafe]);
 
   // Efecto independiente 3: pool precargado de RainViewer Doppler (esquema 2 Universal Blue + máscara cobertura)
   const showRainViewer =
@@ -248,8 +365,23 @@ export function useRadarLeaflet({
       focusLat,
       focusLon,
       fetchError: radarError,
+      opacity: opacities.precip * 0.84,
     });
-  }, [radarData, frameIndex, showRainViewer, focusLat, focusLon, radarError]);
+  }, [radarData, frameIndex, showRainViewer, focusLat, focusLon, radarError, opacities.precip]);
+
+  // Efecto independiente 4: pool precargado de Rayos GLM (GOES-19 RealEarth)
+  const showGlmLightning = isLiveMode && showLightningOverlay;
+
+  useEffect(() => {
+    layerManagerRef.current?.syncGlmLightningPool({
+      frames: goesFrames,
+      activeIndex: goesFrameIndex,
+      latestGlmTime,
+      cacheBucket: satCacheBucket,
+      visible: showGlmLightning,
+      opacity: opacities.lightning,
+    });
+  }, [goesFrames, goesFrameIndex, latestGlmTime, satCacheBucket, showGlmLightning, opacities.lightning]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -280,7 +412,7 @@ export function useRadarLeaflet({
     }
   }, [customPoint, forecastHourOffset, openSafePopup, forecastHourOffsetRef]);
 
-  const retryLayers = useCallback((target: 'all' | 'satellite' | 'goesRadar' | 'rainviewer' = 'all') => {
+  const retryLayers = useCallback((target: 'all' | 'satellite' | 'goesRadar' | 'rainviewer' | 'lightning' = 'all') => {
     layerManagerRef.current?.retry(target);
   }, []);
 

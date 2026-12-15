@@ -157,7 +157,7 @@ export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
                 {advanceWarnings.length === 1 ? 'zona vigilada' : 'zonas vigiladas'}
               </div>
               <p className="text-amber-100/90 leading-relaxed break-words">
-                <strong className="text-amber-200">{leadAdvance.departmentName}</strong> en +{leadAdvance.leadHours}h ({leadAdvance.arrivalTime} PYST):{' '}
+                <strong className="text-amber-200">{leadAdvance.departmentName}</strong> en +{leadAdvance.leadHours}h ({leadAdvance.arrivalTime} PYT):{' '}
                 {leadAdvance.matchedHazards.join(' · ')}
                 {advanceWarnings.length > 1
                   ? ` · También: ${advanceWarnings

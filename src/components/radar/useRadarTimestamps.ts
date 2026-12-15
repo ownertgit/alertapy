@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RainViewerData } from '../../services/weatherTypes';
-import { formatRealEarthTimePYST } from './goesRadarMath';
+import { formatRealEarthTimePYT } from './goesRadarMath';
 import {
   buildUnifiedGoesTimeline,
   computeBackoffMs,
@@ -63,16 +63,23 @@ export function useRadarTimestamps(params: {
     const b13Times = satTimesMap['G19-ABI-FD-BAND13'] ?? [];
     const gradTimes = satTimesMap['G19-ABI-FD-BAND13-GRAD'] ?? [];
     const geoTimes = satTimesMap['G19-ABI-FD-geo-color'] ?? [];
+    const glmTimes = satTimesMap['glmgroupdensity'] ?? [];
     return buildUnifiedGoesTimeline({
       errTimes: errTimes.length > 0 ? errTimes : b13Times,
       band13Times: b13Times,
       band13GradTimes: gradTimes,
       geoColorTimes: geoTimes,
+      glmTimes,
       maxFrames: 12,
     });
   }, [satTimesMap]);
 
   const hasNoaaErr = (satTimesMap['NOAA-ERR']?.length ?? 0) > 0;
+  const latestGlmTime = useMemo(() => {
+    const arr = satTimesMap['glmgroupdensity'];
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    return String(arr[arr.length - 1]);
+  }, [satTimesMap]);
 
   const defaultGoesFrameIndex = Math.max(0, goesFrames.length - 1);
   const goesFrameIndex =
@@ -116,7 +123,7 @@ export function useRadarTimestamps(params: {
     if (goesFrames.length > 0) {
       const f = goesFrames[goesFrameIndex] ?? goesFrames[goesFrames.length - 1];
       if (f) {
-        return satelliteProduct === 'infrared'
+        return satelliteProduct === 'infrared' || satelliteProduct === 'cloud_top'
           ? f.band13Time
           : satelliteProduct === 'infrared_color'
           ? f.band13GradTime
@@ -124,7 +131,7 @@ export function useRadarTimestamps(params: {
       }
     }
     const prod =
-      satelliteProduct === 'infrared'
+      satelliteProduct === 'infrared' || satelliteProduct === 'cloud_top'
         ? 'G19-ABI-FD-BAND13'
         : satelliteProduct === 'infrared_color'
         ? 'G19-ABI-FD-BAND13-GRAD'
@@ -136,8 +143,15 @@ export function useRadarTimestamps(params: {
 
   const satTimestampLabel = useMemo(() => {
     if (!satLayerTime) return null;
-    return formatRealEarthTimePYST(satLayerTime);
+    return formatRealEarthTimePYT(satLayerTime);
   }, [satLayerTime]);
+
+  const glmTimestampLabel = useMemo(() => {
+    const activeFrame = goesFrames[goesFrameIndex];
+    const isLatest = goesFrameIndex >= Math.max(0, goesFrames.length - 1);
+    const raw = (isLatest && latestGlmTime ? latestGlmTime : activeFrame?.glmDensityTime || latestGlmTime) || null;
+    return raw ? formatRealEarthTimePYT(raw) : null;
+  }, [goesFrames, goesFrameIndex, latestGlmTime]);
 
   const latestEpochMs = useMemo(() => {
     if (precipSource === 'rainviewer' && radarData && radarData.frames.length > 0) {
@@ -196,7 +210,7 @@ export function useRadarTimestamps(params: {
   useEffect(() => {
     let cancelled = false;
     const products =
-      'NOAA-ERR,G19-ABI-FD-BAND13,G19-ABI-FD-BAND13-GRAD,G19-ABI-FD-geo-color';
+      'NOAA-ERR,G19-ABI-FD-BAND13,G19-ABI-FD-BAND13-GRAD,G19-ABI-FD-geo-color,glmgroupdensity';
     fetch(`https://realearth.ssec.wisc.edu/api/times?products=${products}&v=${satCacheBucket}`)
       .then(async (r) => {
         if (!r.ok) throw new Error(`RealEarth HTTP ${r.status}`);
@@ -298,6 +312,8 @@ export function useRadarTimestamps(params: {
   return {
     satTimestampLabel,
     satLayerTime,
+    glmTimestampLabel,
+    latestGlmTime,
     satCacheBucket,
     goesFrames,
     hasNoaaErr,

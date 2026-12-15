@@ -230,7 +230,7 @@ export const HourlyTelemetryChart: React.FC<HourlyTelemetryChartProps> = ({
 
         {activePoint && (
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-800 bg-[#070B12] px-3 py-2 text-xs font-mono text-slate-200">
-            <span className="text-cyan-300">{activePoint.time} PYST</span>
+            <span className="text-cyan-300">{activePoint.time} PYT</span>
             <span>
               {activePoint.temperature !== null ? `${activePoint.temperature.toFixed(1)}°C` : 'S/D'} (ST{' '}
               {activePoint.apparentTemperature !== null ? `${activePoint.apparentTemperature.toFixed(1)}°C` : 'S/D'})
@@ -255,7 +255,7 @@ export const HourlyTelemetryChart: React.FC<HourlyTelemetryChartProps> = ({
         <caption>Pronóstico horario detallado para {departmentName}</caption>
         <thead>
           <tr>
-            <th>Hora PYST</th>
+            <th>Hora PYT</th>
             <th>Temperatura</th>
             <th>Sensación térmica</th>
             <th>Ráfagas</th>

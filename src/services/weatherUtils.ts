@@ -1,3 +1,4 @@
+import { formatParaguayDayLabel } from '../lib/paraguayTime';
 import type { DepartmentWeather, UserAlertPreferences } from './weatherTypes';
 
 export const DEFAULT_PREFERENCES: UserAlertPreferences = {
@@ -55,16 +56,7 @@ export function windFlowToCompass(fromDeg: number | null): string {
 }
 
 export function formatDayLabel(dateStr: string, index: number): string {
-  if (index === 0) return 'Hoy';
-  if (index === 1) return 'Mañana';
-  try {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-    const txt = dt.toLocaleDateString('es-PY', { weekday: 'short', timeZone: 'America/Asuncion' });
-    return txt.charAt(0).toUpperCase() + txt.slice(1).replace('.', '');
-  } catch {
-    return dateStr.slice(5);
-  }
+  return formatParaguayDayLabel(dateStr, index);
 }
 
 export interface DepartmentSummaryInput {

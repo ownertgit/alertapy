@@ -1,65 +1,94 @@
-# AlertaPy
+# AlertaPy — Sistema Profesional de Radar y Alertas para Paraguay
 
-Aplicación web progresiva (PWA) para monitoreo meteorológico, visualización de satélite GOES-19, ecos de radar RainViewer y alertas de peligro en pantalla para los 19 nodos departamentales de Paraguay.
+Aplicación web progresiva (PWA) de monitoreo meteorológico en tiempo real, radar satelital GOES-19, ecos Doppler RainViewer y alertas tempranas en pantalla para los 19 nodos departamentales de Paraguay.
 
-> **Aviso importante:** Todas las alertas e índices mostrados son **estimaciones basadas en modelos numéricos** (Open-Meteo / ECMWF / GFS / CAMS) y datos satelitales/radar de terceros. **No sustituyen los avisos oficiales** de la [Dirección de Meteorología e Hidrología (DMH)](https://www.meteorologia.gov.py) ni las directivas de la [Secretaría de Emergencia Nacional (SEN)](https://www.sen.gov.py).
+> **Aviso importante:** Todas las alertas, estimaciones y campos cuantitativos son **cálculos basados en observaciones satelitales y modelos numéricos** (Open-Meteo / ECMWF / GFS / CAMS / NOAA GOES-19). **No sustituyen los avisos oficiales** de la [Dirección de Meteorología e Hidrología (DMH)](https://www.meteorologia.gov.py) ni las directivas de la [Secretaría de Emergencia Nacional (SEN)](https://www.sen.gov.py).
 
-## Fuentes de datos
+---
 
-- **Telemetría y pronóstico horario / 7 días:** [Open-Meteo Forecast API](https://open-meteo.com/) (ECMWF / GFS / ICON) con zona horaria `America/Asuncion`.
-- **Calidad del aire y humo (US AQI, PM2.5, PM10):** [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api) (CAMS Copernicus). Cuando la API no responde o no entrega datos, la sección muestra explícitamente `"No disponible"`.
-- **Satélite geoestacionario en vivo:** NOAA / SSEC RealEarth **GOES-19** (Banda 13 IR 10.3 µm, Gradiente Térmico y GeoColor).
-- **Radar Doppler regional:** [RainViewer Weather Maps API](https://www.rainviewer.com/).
-- **Cartografía base:** ArcGIS World Dark Gray Canvas.
+## Características Principales
 
-## Arquitectura de notificaciones (Opción B: cliente puro, sin backend)
+- **Mampara de Radar Satelital GOES-19:** Observación satelital infrarroja (Banda 13, 10.3 µm), estimación de tasa de lluvia (`NOAA-ERR`), realce térmico y densidad de rayos en tiempo real (`GLM`) cortesía de SSEC RealEarth (Universidad de Wisconsin-Madison).
+- **Mosaico Doppler Regional RainViewer:** Ecos de radar con esquema Universal Blue y calibración estricta con máscara de cobertura para advertir visualmente la falta de radares en el Chaco occidental.
+- **Zonas Estimadas de Modelo Numérico (+12h):** Proyección con trama diagonal texturada claramente diferenciada de los datos observados en vivo.
+- **Herramientas de Análisis Pro:** Escalas cuantitativas (`mm/h`, `dBZ`, `°C` de tope nuboso), regla de medición de distancia con rumbo cardinal, panel de opacidad por capa, paleta accesible para daltonismo (Okabe-Ito / Plasma) y sincronización de estado en URL (`?lat=&lon=&z=&layer=&t=`).
+- **Rendimiento Optimizado:** Cálculo de grilla interpolada delegado a Web Worker con memoria caché LRU (0 ms en cuadros ya visitados) y chunk principal de radar `≤ 125 kB` a 60 fps continuos.
+- **Operación 100 % Cliente Puro (PWA Offline):** Sin servidor backend intermedio ni almacenamiento de datos privados en la nube; funcionamiento autónomo con Service Worker y almacenamiento local (`localStorage`).
 
-AlertaPy funciona **100 % en el navegador del cliente (sin servidor backend propio)** y utiliza **Avisos en Pantalla** con la aplicación abierta:
+---
 
-- No utiliza servidor Push ni claves VAPID remotas; los avisos locales (`Notification` / `ServiceWorkerRegistration.showNotification`) y la sirena de emergencia sintetizada (`Web Audio API`) se disparan cuando la aplicación está abierta o en primer plano.
-- Las preferencias de usuario, umbrales personalizados e historial de avisos (hasta 50 eventos) se guardan exclusivamente en `localStorage`.
-- La geolocalización opcional del usuario envía únicamente las coordenadas latitud/longitud seleccionadas a Open-Meteo para consultar el punto elegido.
+## Fuentes de Datos y Atribuciones
 
-## Desarrollo local
+1. **Satélite GOES-19 (Observación en vivo):**  
+   *Provided courtesy of SSEC RealEarth, University of Wisconsin-Madison.*  
+   Productos: `G19-ABI-FD-BAND13` (IR), `G19-ABI-FD-geo-color` (RGB), `NOAA-ERR` (Rain Rate), `glmgroupdensity` (Rayos GLM).
+2. **Radar Doppler Regional:**  
+   [RainViewer API v2](https://www.rainviewer.com/) (esquema `2` Universal Blue, tiles de 512 px y máscara de cobertura `/v2/coverage/0/...`).
+3. **Telemetría y Modelo Numérico:**  
+   [Open-Meteo Forecast & Air Quality APIs](https://open-meteo.com/) (CC BY 4.0).
+4. **Cartografía Base:**  
+   Esri World Dark Gray Canvas (Esri, HERE, Garmin, © OpenStreetMap contributors, GIS User Community).
+5. **Hora Oficial:**  
+   Hora oficial de Paraguay unificada en **`PYT · UTC-3` permanente** sin horario de verano (Ley N° 7.354/2024).
+
+---
+
+## Límites de Cuota y Uso Comunitario
+
+- **Open-Meteo:** Plan público comunitario con límites por IP (`600 consultas/min`, `5 000/h`, `10 000/día`). En caso de HTTP 429, la aplicación activa automáticamente el temporizador de espera y sirve datos cacheados.
+- **SSEC RealEarth:** Uso educativo y no comercial con cuota de píxeles (~500–1000 MP/24h) y cadencia de actualización satelital cada 10 minutos.
+- **RainViewer:** Límite público de `100 peticiones/IP/min` con ventana móvil de 2 horas.
+
+---
+
+## Desarrollo Local
 
 Requisitos: Node.js 22+ y npm.
 
 ```bash
+# Instalar dependencias
 npm install
+
+# Iniciar servidor de desarrollo en http://localhost:3000
 npm run dev
 ```
 
-### Variables de entorno
+### Variables de Entorno
 
-Copiá `.env.example` a `.env` si querés habilitar escenarios de simulacro en entorno local:
+Crear un archivo `.env` basado en `.env.example`:
 
 ```env
-# Habilita el selector de simulacro en la interfaz (por defecto deshabilitado en producción)
+# Habilita el menú de simulacros para pruebas de emergencia (por defecto false)
 VITE_ALLOW_SIMULATION="false"
 ```
 
-Cuando `VITE_ALLOW_SIMULATION` no es `'true'`, el selector de escenarios no se renderiza y los simulacros quedan deshabilitados por defecto.
+---
 
-## Scripts disponibles
+## Scripts Disponibles
 
-- `npm run dev` — Inicia el servidor de desarrollo en el puerto 3000.
-- `npm run build` — Compila la aplicación para producción en `dist/` y estampa el hash de caché del Service Worker.
-- `npm run lint` — Ejecuta verificación estricta de tipos (`tsc --noEmit`).
-- `npm test` — Ejecuta la suite de pruebas unitarias sobre evaluación de riesgos, umbrales y mensajes de alerta.
+- `npm run dev` — Inicia el servidor de desarrollo Vite en el puerto 3000.
+- `npm run build` — Compila la aplicación, genera los chunks optimizados en `dist/` y estampa el hash del Service Worker.
+- `npm run lint` — Ejecuta verificación estricta de TypeScript (`tsc --noEmit`) y reglas de ESLint.
+- `npm test` — Ejecuta las 38 pruebas unitarias con el ejecutor nativo de Node.js (`node:test`).
+- `npm run preview` — Sirve la versión compilada de producción localmente.
 
-## Despliegue en Vercel
+---
 
-El proyecto incluye `vercel.json` configurado para SPA + PWA con:
-- Cabeceras `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` y `Permissions-Policy`.
-- Caché inmutable (`max-age=31536000, immutable`) para `/assets/*` y `no-store` para `/sw.js`.
-- Fallback offline completo (`/offline.html`).
+## Documentación Técnica Adicional
 
-## Teléfonos de emergencia en Paraguay
+- [Registro y Auditoría de Fuentes (`docs/DATA_SOURCES.md`)](./docs/DATA_SOURCES.md)
+- [Guía de Contingencias y Operación (`docs/RUNBOOK.md`)](./docs/RUNBOOK.md)
 
-- **911:** Policía Nacional
-- **132:** Bomberos Voluntarios (CBVP)
-- **160:** ANDE (cables caídos y riesgo eléctrico)
-- **131:** SEME Emergencias Médicas
+---
+
+## Teléfonos de Emergencia en Paraguay
+
+- **911:** Policía Nacional / Emergencias
+- **132:** Cuerpo de Bomberos Voluntarios del Paraguay (CBVP)
+- **160:** ANDE (cables caídos, transformadores y riesgo eléctrico)
+- **131:** SEME (Servicio de Emergencias Médicas Extrahospitalarias)
+
+---
 
 ## Licencia
 

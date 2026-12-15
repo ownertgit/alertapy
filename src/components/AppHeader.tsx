@@ -219,7 +219,7 @@ export const WorkspaceRibbon: React.FC<WorkspaceRibbonProps> = ({
       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
         <span>{departmentsCount || 19} nodos nacionales</span>
         <span aria-hidden="true">·</span>
-        <span className="font-mono">Descarga: {lastUpdated} PYST</span>
+        <span className="font-mono">Descarga: {lastUpdated} PYT</span>
         {modelRunTime && (
           <>
             <span aria-hidden="true">·</span>

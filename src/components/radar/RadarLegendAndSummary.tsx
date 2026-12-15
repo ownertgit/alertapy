@@ -1,9 +1,12 @@
 import React from 'react';
-import { AlertTriangle, Clock, Pause, Play, RefreshCw, SkipForward } from 'lucide-react';
+import { AlertTriangle, Clock, Crosshair, Pause, Play, RefreshCw, Ruler, SkipForward, X } from 'lucide-react';
 import type { DepartmentWeather, RainViewerData } from '../../services/weatherTypes';
 import type { RadarLayerHealthSnapshot } from './RadarLayerManager';
+import { getCloudTopLegendStops, getPrecipLegendStops } from './radarColorScales';
 import { PLAYBACK_SPEEDS, type DataAgeInfo } from './radarLayerState';
+import type { CursorPixelReadout } from './radarTools';
 import type {
+  LayerProvenanceTag,
   PlaybackSpeed,
   PrecipitationSource,
   SatelliteMetricFocus,
@@ -47,6 +50,12 @@ interface RadarSummaryFooterProps {
   onScrubRadarFrame: (idx: number) => void;
   satelliteProduct: SatelliteProduct;
   satTimestampLabel: string | null;
+  cursorReadout: CursorPixelReadout | null;
+  rulerMode: boolean;
+  rulerPointsCount: number;
+  rulerTotalKm: number;
+  onClearRuler: () => void;
+  regionalAriaSummary: string;
 }
 
 export const RadarSummaryFooter: React.FC<RadarSummaryFooterProps> = ({
@@ -84,6 +93,12 @@ export const RadarSummaryFooter: React.FC<RadarSummaryFooterProps> = ({
   onScrubRadarFrame,
   satelliteProduct,
   satTimestampLabel,
+  cursorReadout,
+  rulerMode,
+  rulerPointsCount,
+  rulerTotalKm,
+  onClearRuler,
+  regionalAriaSummary,
 }) => {
   const usingRainViewerTimeline =
     precipSource === 'rainviewer' || (goesFrameCount === 0 && (radarData?.frames.length ?? 0) > 0);
@@ -109,18 +124,87 @@ export const RadarSummaryFooter: React.FC<RadarSummaryFooterProps> = ({
     activePrecipHealth === 'loading' ||
     layerHealth.satellite === 'loading';
 
-  const errorBannerText = usingRainViewerTimeline
-    ? radarError ?? (activePrecipHealth === 'error' ? 'Error al cargar mosaico Doppler RainViewer.' : null)
-    : realEarthError ?? (activePrecipHealth === 'error' ? 'Error al cargar tiles GOES-19 RealEarth.' : null);
+  const errorBannerText =
+    (usingRainViewerTimeline && radarError)
+      ? radarError
+      : realEarthError
+      ? realEarthError
+      : activePrecipHealth === 'error'
+      ? (usingRainViewerTimeline
+          ? 'Error al cargar mosaico Doppler RainViewer.'
+          : 'Error al cargar observación de lluvia GOES-19.')
+      : layerHealth.satellite === 'error'
+      ? 'Error al cargar tiles satelitales GOES-19 RealEarth.'
+      : radarError ?? null;
 
   return (
     <>
+      <div role="status" aria-live="polite" data-testid="radar-aria-live" className="sr-only">
+        {regionalAriaSummary}
+      </div>
+
+      {/* Lectura puntual bajo cursor/toque y estado de regla de medición */}
+      <div
+        data-testid="cursor-readout"
+        className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#080E18] px-3 sm:px-4 py-1.5 text-[11px] font-mono text-slate-200 min-h-[30px]"
+      >
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+          <span className="inline-flex items-center gap-1 text-cyan-300 font-semibold">
+            <Crosshair className="h-3 w-3 shrink-0" />
+            {cursorReadout
+              ? `${cursorReadout.lat.toFixed(2)}, ${cursorReadout.lon.toFixed(2)}`
+              : 'Mové el cursor o tocá el mapa'}
+          </span>
+          {cursorReadout?.satCloudTopC !== null && cursorReadout?.satCloudTopC !== undefined && (
+            <span className="text-sky-200">
+              Tope IR: <strong>{cursorReadout.satCloudTopC}°C</strong>
+            </span>
+          )}
+          {cursorReadout?.observedRainMmh !== null && cursorReadout?.observedRainMmh !== undefined && (
+            <span className="text-emerald-300">
+              Lluvia GOES: <strong>{cursorReadout.observedRainMmh.toFixed(1)} mm/h</strong> (~{cursorReadout.observedDbz} dBZ)
+            </span>
+          )}
+          {cursorReadout && cursorReadout.modelTempC !== null && (
+            <span className="text-slate-300">
+              Modelo: {cursorReadout.modelTempC.toFixed(0)}°C · Viento {cursorReadout.modelWindKmh ?? 0} km/h
+              {cursorReadout.modelGustKmh !== null && cursorReadout.modelGustKmh >= 35
+                ? ` (Ráf ${cursorReadout.modelGustKmh})`
+                : ''}
+            </span>
+          )}
+        </div>
+
+        {(rulerMode || rulerPointsCount > 0) && (
+          <div className="flex items-center gap-2 text-cyan-200 shrink-0" data-testid="ruler-readout">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <Ruler className="h-3 w-3 text-cyan-300" />
+              {rulerPointsCount === 0
+                ? 'Regla activa: tocá origen y destino'
+                : rulerPointsCount === 1
+                ? 'Regla: 1 punto marcado · tocá el segundo'
+                : `${rulerTotalKm.toFixed(1)} km (${rulerPointsCount} pts)`}
+            </span>
+            {rulerPointsCount > 0 && (
+              <button
+                type="button"
+                onClick={onClearRuler}
+                aria-label="Limpiar medición de regla"
+                className="inline-flex items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-500/25 cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" /> Limpiar
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="border-t border-slate-800/80 bg-[#070B12] px-4 py-2.5 space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-slate-200 font-medium">{humanSummary}</span>
+          <span className="text-slate-100 font-medium">{humanSummary}</span>
           {forecastHourOffset > 0 ? (
             <span className="font-mono text-amber-300 font-semibold">
-              Estimación interpolada Open-Meteo +{forecastHourOffset}h ({futureHourLabel} PYST)
+              Modelo numérico Open-Meteo +{forecastHourOffset}h ({futureHourLabel} PYT)
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -365,16 +449,19 @@ interface RadarMapOverlayProps {
   satelliteProduct: SatelliteProduct;
   satTimestampLabel: string | null;
   showRadarOverlay: boolean;
+  showLightningOverlay?: boolean;
   precipSource: PrecipitationSource;
   goesRadarActive?: boolean;
   goesFrameTimeLabel?: string | null;
   radarHasFrames?: boolean;
   layerHealth: RadarLayerHealthSnapshot;
+  activeLayerTags: LayerProvenanceTag[];
   metricFocus: SatelliteMetricFocus;
   loadingPoint: boolean;
   locationMsg: string | null;
   currentZoom: number;
   hideBottomLegend?: boolean;
+  colorblindSafe?: boolean;
 }
 
 export const RadarMapOverlay: React.FC<RadarMapOverlayProps> = ({
@@ -383,97 +470,165 @@ export const RadarMapOverlay: React.FC<RadarMapOverlayProps> = ({
   satelliteProduct,
   satTimestampLabel,
   showRadarOverlay,
+  showLightningOverlay = false,
   precipSource,
   goesRadarActive = false,
   goesFrameTimeLabel = null,
   radarHasFrames = true,
   layerHealth,
+  activeLayerTags,
   metricFocus,
   loadingPoint,
   locationMsg,
   currentZoom,
   hideBottomLegend = false,
-}) => (
-  <>
-    {forecastHourOffset > 0 && (
-      <div className="pointer-events-none absolute top-3 left-3 sm:left-auto right-3 z-[800] flex items-center gap-1.5 rounded-lg border border-dashed border-amber-400/80 bg-[#070B12]/92 px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold text-amber-300 backdrop-blur-md shadow-lg max-w-[calc(100%-1.5rem)]">
-        <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0 animate-pulse motion-reduce:animate-none" />
-        <span className="truncate sm:whitespace-normal">
-          MODELO NUMÉRICO INTERPOLADO OPEN-METEO (+{forecastHourOffset}h) · NO ES OBSERVACIÓN DE RADAR
-        </span>
-      </div>
-    )}
+  colorblindSafe = false,
+}) => {
+  const isModelOverlayActive = forecastHourOffset > 0 || metricFocus !== 'resumen';
+  const precipStops = getPrecipLegendStops(metricFocus, forecastHourOffset, colorblindSafe);
+  const cloudTopStops = getCloudTopLegendStops(colorblindSafe);
 
-    {!hideBottomLegend && (
-      <div className="pointer-events-none absolute bottom-3 left-3 right-14 sm:right-auto z-[800] flex flex-col gap-1 rounded-xl border border-slate-700/80 bg-[#070B12]/92 px-3 py-2 text-[11px] backdrop-blur-md max-w-[calc(100%-4.25rem)] sm:max-w-[360px]">
-        <div className="text-[10px] font-semibold text-slate-100">
-          {forecastHourOffset > 0
-            ? `Modelo numérico Open-Meteo (+${forecastHourOffset}h, ${futureHourLabel})`
-            : `Satélite GOES-19 (${
-                satelliteProduct === 'infrared'
-                  ? 'Infrarrojo B13'
-                  : satelliteProduct === 'infrared_color'
-                  ? 'IR Térmico'
-                  : 'GeoColor'
-              })${
-                goesFrameTimeLabel
-                  ? ` · Cuadro ${goesFrameTimeLabel}`
-                  : satTimestampLabel
-                  ? ` · Captura ${satTimestampLabel}`
-                  : ' · En Vivo'
-              }`}
-        </div>
-
-        {(showRadarOverlay || metricFocus !== 'resumen') && (
-          <div className="space-y-1">
-            {showRadarOverlay && forecastHourOffset === 0 && metricFocus === 'resumen' && (
-              <div className="text-[9px] text-emerald-300/95 leading-tight">
-                {precipSource === 'rainviewer' && radarHasFrames
-                  ? `Doppler RainViewer (Universal Blue)${
-                      layerHealth.rainviewer === 'no_coverage' ? ' · Zona sombreada = sin cobertura' : ''
-                    }`
-                  : goesRadarActive
-                  ? 'Observación satelital GOES-19 (Lluvia NOAA-ERR + Núcleos IR B13)'
-                  : radarHasFrames
-                  ? 'Doppler RainViewer (bordes AR/BR, Universal Blue)'
-                  : 'Campo convectivo Open-Meteo (modelo)'}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2 text-[10px] font-medium text-slate-200">
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#22C55E]" />{' '}
-                {metricFocus === 'resumen' || metricFocus === 'raudales' ? 'Verde: Débil' : 'Verde: Normal'}
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#FACC15]" />{' '}
-                {metricFocus === 'resumen' || metricFocus === 'raudales' ? 'Amarillo: Moderada' : 'Amarillo: Fuerte'}
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#EF4444]" />{' '}
-                {metricFocus === 'resumen'
-                  ? goesRadarActive && precipSource === 'goes19'
-                    ? 'Rojo/Mag: Núcleo IR'
-                    : 'Rojo: Tormenta'
-                  : metricFocus === 'raudales'
-                  ? 'Rojo: Raudal'
-                  : 'Rojo: Alerta'}
-              </span>
-            </div>
+  return (
+    <>
+      <div className="pointer-events-none absolute top-2.5 left-2.5 right-32 sm:right-36 z-[800] flex flex-col gap-1.5 items-start">
+        {forecastHourOffset > 0 && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-dashed border-amber-400/80 bg-[#070B12]/92 px-2.5 py-1 text-[10px] sm:text-[11px] font-semibold text-amber-300 backdrop-blur-md shadow-lg max-w-full">
+            <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0 animate-pulse motion-reduce:animate-none" />
+            <span className="truncate sm:whitespace-normal">
+              MODO MODELO NUMÉRICO OPEN-METEO (+{forecastHourOffset}h · {futureHourLabel} PYT) · ZONAS ESTIMADAS, NO ES OBSERVACIÓN
+            </span>
           </div>
         )}
 
-        <div className="text-[10px] text-cyan-300/95 leading-snug">
-          {loadingPoint
-            ? 'Consultando clima exacto del punto...'
-            : locationMsg
-            ? locationMsg
-            : forecastHourOffset > 0
-            ? 'Estimación de modelo numérico Open-Meteo · Tocá cualquier zona'
-            : currentZoom <= 7
-            ? 'Nubes y ecos en vivo · Tocá cualquier zona para inspeccionar'
-            : 'Tocá cualquier ciudad o punto del mapa para ver sus datos'}
-        </div>
+        {activeLayerTags.length > 0 && (
+          <div
+            data-testid="active-layer-tags"
+            className="pointer-events-auto flex flex-nowrap sm:flex-wrap items-center gap-1 max-w-full overflow-x-auto no-scrollbar"
+          >
+            {activeLayerTags.map((tag) => {
+              const isModel = tag.nature === 'model';
+              return (
+                <div
+                  key={tag.id}
+                  data-layer-nature={tag.nature}
+                  className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 sm:px-2 py-0.5 text-[9px] sm:text-[10px] leading-tight backdrop-blur-md shadow-sm ${
+                    isModel
+                      ? 'border border-dashed border-amber-400/70 bg-amber-950/75 text-amber-100'
+                      : 'border border-emerald-500/45 bg-[#070B12]/88 text-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`font-mono font-bold uppercase tracking-wider ${
+                      isModel ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {isModel ? 'MODELO' : 'OBS'}
+                  </span>
+                  <span className="font-semibold whitespace-nowrap">{tag.layerName}</span>
+                  <span className="hidden sm:inline text-slate-300 whitespace-nowrap">· {tag.sourceName}</span>
+                  <span className="font-mono text-cyan-300 whitespace-nowrap">· {tag.validityLabel}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
-    )}
-  </>
-);
+
+      {!hideBottomLegend && (
+        <div
+          className={`pointer-events-none absolute bottom-2 left-2 right-12 sm:bottom-3 sm:left-3 sm:right-auto z-[800] flex flex-col gap-0.5 sm:gap-1 rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 text-[9.5px] sm:text-[11px] backdrop-blur-md max-w-[calc(100%-3.5rem)] sm:max-w-[385px] max-h-[45%] sm:max-h-none overflow-y-auto ${
+            isModelOverlayActive
+              ? 'border border-dashed border-amber-400/75 bg-[#070B12]/94'
+              : 'border border-slate-700/80 bg-[#070B12]/92'
+          }`}
+        >
+          <div className="text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight">
+            {forecastHourOffset > 0
+              ? `Zonas estimadas Open-Meteo (+${forecastHourOffset}h, ${futureHourLabel} PYT)`
+              : `Satélite GOES-19 (${
+                  satelliteProduct === 'infrared'
+                    ? 'Infrarrojo B13'
+                    : satelliteProduct === 'cloud_top'
+                    ? 'Tope de Nube °C (B13)'
+                    : satelliteProduct === 'infrared_color'
+                    ? 'IR Térmico'
+                    : 'GeoColor'
+                })${
+                  goesFrameTimeLabel
+                    ? ` · ${goesFrameTimeLabel} PYT`
+                    : satTimestampLabel
+                    ? ` · ${satTimestampLabel}`
+                    : ' · En Vivo'
+                }`}
+          </div>
+
+          {forecastHourOffset === 0 && satelliteProduct === 'cloud_top' && (
+            <div data-testid="cloud-top-scale" className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-[9px] sm:text-[9.5px] font-mono text-slate-100">
+              <span className="text-slate-300 font-sans font-semibold">Tope °C:</span>
+              {cloudTopStops.map((stop) => (
+                <span key={stop.label} className="flex items-center gap-1" aria-label={stop.ariaLabel}>
+                  <span className={`h-2 w-2.5 rounded-xs ${stop.bgClass}`} /> {stop.label}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {(showRadarOverlay || showLightningOverlay || metricFocus !== 'resumen' || forecastHourOffset > 0) && (
+            <div className="space-y-0.5 sm:space-y-1">
+              {showRadarOverlay && forecastHourOffset === 0 && metricFocus === 'resumen' && (
+                <div className="text-[9px] sm:text-[9.5px] text-emerald-300 leading-tight">
+                  {precipSource === 'rainviewer' && radarHasFrames
+                    ? `Doppler RainViewer (Universal Blue)${
+                        layerHealth.rainviewer === 'no_coverage' ? ' · Zona sombreada = sin cobertura' : ''
+                      }`
+                    : goesRadarActive
+                    ? 'Observación satelital GOES-19 (Lluvia NOAA-ERR + Núcleos IR B13)'
+                    : radarHasFrames
+                    ? 'Doppler RainViewer (bordes AR/BR, Universal Blue)'
+                    : 'Sin observación satelital/radar disponible'}
+                </div>
+              )}
+
+              {isModelOverlayActive && (
+                <div data-testid="model-hatch-legend" className="flex items-center gap-1.5 text-[9px] sm:text-[9.5px] text-amber-200 leading-tight">
+                  <span className="inline-block h-2.5 w-4 shrink-0 rounded-xs border border-amber-400/80 bg-[repeating-linear-gradient(-45deg,rgba(250,204,21,0.55)_0_2px,rgba(7,11,18,0.85)_2px_5px)]" />
+                  <span>Trama diagonal = Zona estimada Open-Meteo (19 nodos, modelo)</span>
+                </div>
+              )}
+
+              <div data-testid="quantitative-legend-stops" className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 sm:gap-y-1 text-[9px] sm:text-[9.5px] font-mono text-slate-100">
+                {precipStops.map((stop) => (
+                  <span key={stop.label} className="flex items-center gap-1" aria-label={stop.ariaLabel}>
+                    <span className={`h-2 w-2 rounded-full ${stop.bgClass}`} /> {stop.label}
+                  </span>
+                ))}
+                {showLightningOverlay && forecastHourOffset === 0 && (
+                  <span className="flex items-center gap-1 text-amber-200">
+                    <span className="h-2 w-2 rounded-full bg-[#FDE047] ring-1 ring-orange-400" /> GLM: Rayos
+                  </span>
+                )}
+                {colorblindSafe && (
+                  <span data-testid="colorblind-badge" className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[8.5px] sm:text-[9px] font-sans font-semibold text-cyan-200 border border-cyan-400/40">
+                    Paleta accesible
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="text-[9.5px] sm:text-[10px] text-cyan-300/95 leading-snug">
+            {loadingPoint
+              ? 'Consultando telemetría del punto...'
+              : locationMsg
+              ? locationMsg
+              : forecastHourOffset > 0
+              ? 'Proyección de modelo numérico Open-Meteo · Tocá cualquier zona'
+              : currentZoom <= 7
+              ? 'Observación en vivo · Tocá cualquier zona para inspeccionar'
+              : 'Tocá cualquier ciudad o punto del mapa para ver sus datos'}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

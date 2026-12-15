@@ -11,6 +11,17 @@ export const STALE_FRAME_THRESHOLD_MIN = 35;
 export interface UnifiedTimelineFrame extends GoesRadarFrame {
   band13GradTime: string;
   geoColorTime: string;
+  glmDensityTime: string;
+}
+
+export type LayerSourceNature = 'observed' | 'model';
+
+export interface LayerProvenanceTag {
+  id: string;
+  layerName: string;
+  sourceName: string;
+  nature: LayerSourceNature;
+  validityLabel: string;
 }
 
 export interface DataAgeInfo {
@@ -78,9 +89,10 @@ export function buildUnifiedGoesTimeline(params: {
   band13Times: readonly string[];
   band13GradTimes: readonly string[];
   geoColorTimes: readonly string[];
+  glmTimes?: readonly string[];
   maxFrames?: number;
 }): UnifiedTimelineFrame[] {
-  const { errTimes, band13Times, band13GradTimes, geoColorTimes, maxFrames = 12 } = params;
+  const { errTimes, band13Times, band13GradTimes, geoColorTimes, glmTimes = [], maxFrames = 12 } = params;
   const baseFrames = buildGoesRadarTimeline(errTimes, band13Times, maxFrames);
   if (baseFrames.length === 0) return [];
 
@@ -88,6 +100,7 @@ export function buildUnifiedGoesTimeline(params: {
     ...frame,
     band13GradTime: findNearestTimestamp(frame.epochMs, band13GradTimes, frame.band13Time),
     geoColorTime: findNearestTimestamp(frame.epochMs, geoColorTimes, frame.band13Time),
+    glmDensityTime: glmTimes.length > 0 ? findNearestTimestamp(frame.epochMs, glmTimes, '') : '',
   }));
 }
 
@@ -122,4 +135,119 @@ export function selectRainViewerWindow<T>(frames: readonly T[], maxFrames = MAX_
  */
 export function isParaguayChacoLikelyUncoveredByDoppler(lat: number, lon: number): boolean {
   return lon < -59.15 || lat > -21.75;
+}
+
+const SAT_LABEL_BY_PRODUCT: Record<'infrared' | 'cloud_top' | 'infrared_color' | 'geocolor', { name: string; source: string }> = {
+  infrared: { name: 'Satélite IR B13', source: 'GOES-19 RealEarth' },
+  cloud_top: { name: 'Tope de nube (°C)', source: 'GOES-19 ABI B13' },
+  infrared_color: { name: 'IR Térmico realzado', source: 'GOES-19 B13-GRAD' },
+  geocolor: { name: 'Color Real GeoColor', source: 'GOES-19 ABI' },
+};
+
+export function buildActiveLayerTags(params: {
+  forecastHourOffset: number;
+  futureHourLabel: string;
+  satelliteProduct: 'infrared' | 'cloud_top' | 'infrared_color' | 'geocolor';
+  satValidityLabel: string | null;
+  showRadarOverlay: boolean;
+  precipSource: PrecipitationSource;
+  goesRadarActive: boolean;
+  radarHasFrames: boolean;
+  radarValidityLabel: string | null;
+  showLightningOverlay: boolean;
+  glmValidityLabel: string | null;
+  showWindOverlay: boolean;
+  metricFocus: string;
+  modelRunValidityLabel: string | null;
+}): LayerProvenanceTag[] {
+  const {
+    forecastHourOffset,
+    futureHourLabel,
+    satelliteProduct,
+    satValidityLabel,
+    showRadarOverlay,
+    precipSource,
+    goesRadarActive,
+    radarHasFrames,
+    radarValidityLabel,
+    showLightningOverlay,
+    glmValidityLabel,
+    showWindOverlay,
+    metricFocus,
+    modelRunValidityLabel,
+  } = params;
+
+  const tags: LayerProvenanceTag[] = [];
+  const modelTime = forecastHourOffset > 0 ? `+${forecastHourOffset}h · ${futureHourLabel} PYT` : (modelRunValidityLabel ?? 'Hora PYT');
+
+  if (forecastHourOffset > 0) {
+    tags.push({
+      id: 'model-forecast',
+      layerName: 'Proyección nubosidad/riesgo',
+      sourceName: 'Open-Meteo (19 nodos, zonas estimadas)',
+      nature: 'model',
+      validityLabel: modelTime,
+    });
+  } else {
+    const satMeta = SAT_LABEL_BY_PRODUCT[satelliteProduct];
+    tags.push({
+      id: 'satellite-base',
+      layerName: satMeta.name,
+      sourceName: satMeta.source,
+      nature: 'observed',
+      validityLabel: satValidityLabel ?? 'Cargando PYT',
+    });
+
+    if (showRadarOverlay && metricFocus === 'resumen') {
+      if (precipSource === 'rainviewer' || (!goesRadarActive && radarHasFrames)) {
+        tags.push({
+          id: 'precip-rv',
+          layerName: 'Eco Doppler fronteras',
+          sourceName: 'RainViewer (+ máscara)',
+          nature: 'observed',
+          validityLabel: radarValidityLabel ?? 'Cargando PYT',
+        });
+      } else if (goesRadarActive) {
+        tags.push({
+          id: 'precip-goes',
+          layerName: 'Lluvia satelital',
+          sourceName: 'GOES-19 NOAA-ERR + B13',
+          nature: 'observed',
+          validityLabel: satValidityLabel ?? 'Cargando PYT',
+        });
+      }
+    }
+
+    if (showLightningOverlay) {
+      tags.push({
+        id: 'lightning-glm',
+        layerName: 'Rayos (densidad)',
+        sourceName: 'GOES-19 GLM',
+        nature: 'observed',
+        validityLabel: glmValidityLabel ?? 'Cargando PYT',
+      });
+    }
+
+    if (metricFocus !== 'resumen') {
+      tags.push({
+        id: 'model-hazard',
+        layerName: 'Zonas de riesgo estimado',
+        sourceName: 'Open-Meteo (19 nodos)',
+        nature: 'model',
+        validityLabel: modelTime,
+      });
+    }
+  }
+
+  if (showWindOverlay || metricFocus === 'ciclones_tornados') {
+    tags.push({
+      id: 'model-wind',
+      layerName: 'Vectores de viento 10 m',
+      sourceName: 'Open-Meteo (19 nodos)',
+      nature: 'model',
+      validityLabel: modelTime,
+    });
+  }
+
+  return tags;
 }

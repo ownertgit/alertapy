@@ -144,7 +144,7 @@ export const AlertsTableView: React.FC<AlertsTableViewProps> = ({
                     <div className="text-[11px] text-slate-500">{dw.department.capital}</div>
                     {upcoming && (
                       <div className="mt-1 inline-block rounded border border-amber-500/40 bg-amber-950/35 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
-                        Próx. +{upcoming.leadHours}h ({upcoming.arrivalTime} PYST)
+                        Próx. +{upcoming.leadHours}h ({upcoming.arrivalTime} PYT)
                       </div>
                     )}
                     <div className="mt-1 text-[11px] text-slate-400 leading-snug max-w-xs">

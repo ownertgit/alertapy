@@ -1,6 +1,6 @@
 import type { DepartmentWeather, RainViewerData } from '../../services/weatherTypes';
 
-export type SatelliteProduct = 'infrared' | 'infrared_color' | 'geocolor';
+export type SatelliteProduct = 'infrared' | 'cloud_top' | 'infrared_color' | 'geocolor';
 
 export type SatelliteMetricFocus =
   | 'resumen'
@@ -14,6 +14,8 @@ export type TimelineMode = 'en_vivo' | 'futuro_12h';
 
 export type {
   LayerHealthStatus,
+  LayerProvenanceTag,
+  LayerSourceNature,
   PlaybackSpeed,
   PrecipitationSource,
   UnifiedTimelineFrame,

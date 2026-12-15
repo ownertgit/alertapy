@@ -20,6 +20,8 @@ interface RadarToolbarProps {
   onSelectFocus: (focus: SatelliteMetricFocus) => void;
   showRadarOverlay: boolean;
   onToggleRadar: () => void;
+  showLightningOverlay: boolean;
+  onToggleLightning: () => void;
   showWindOverlay: boolean;
   onToggleWind: () => void;
   departments: DepartmentWeather[];
@@ -38,6 +40,8 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
   onSelectFocus,
   showRadarOverlay,
   onToggleRadar,
+  showLightningOverlay,
+  onToggleLightning,
   showWindOverlay,
   onToggleWind,
   departments,
@@ -64,6 +68,18 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           >
             <Satellite className="h-3.5 w-3.5" />
             Infrarrojo
+          </button>
+          <button
+            type="button"
+            aria-pressed={satelliteProduct === 'cloud_top'}
+            onClick={() => onSelectProduct('cloud_top')}
+            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              satelliteProduct === 'cloud_top'
+                ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            Tope °C
           </button>
           <button
             type="button"
@@ -103,6 +119,20 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
         >
           <CloudRain className="h-3.5 w-3.5" />
           Radar Lluvia
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={showLightningOverlay}
+          onClick={onToggleLightning}
+          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            showLightningOverlay
+              ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+              : 'border-slate-700 bg-[#070B12] text-slate-300 hover:text-slate-100'
+          }`}
+        >
+          <Zap className="h-3.5 w-3.5" />
+          Rayos GLM
         </button>
 
         <button

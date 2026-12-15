@@ -11,7 +11,7 @@ function makeRawWeather(overrides: Partial<RawDepartmentWeather> = {}): RawDepar
   return {
     department: ASUNCION,
     timestamp: '2026-12-14T15:00',
-    modelRunTime: 'Observación: 15:00 PYST',
+    modelRunTime: 'Corrida Open-Meteo: 15:00 PYT',
     temperature: 28,
     apparentTemperature: 29,
     relativeHumidity: 62,

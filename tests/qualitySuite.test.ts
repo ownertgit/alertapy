@@ -21,12 +21,49 @@ import {
   interpolateFieldAtLatLon,
 } from '../src/components/radar/radarFieldMath';
 import {
+  band13BrightnessToCelsius,
   buildGoesRadarTimeline,
+  colorForCloudTopCelsius,
   composeGoesRadarPixel,
   decodeBand13ConvectiveLevel,
   decodeNoaaErrRainLevel,
-  formatRealEarthTimePYST,
+  formatRealEarthTimePYT,
 } from '../src/components/radar/goesRadarMath';
+import {
+  formatIsoLocalHourPYT,
+  formatParaguayTime,
+  PARAGUAY_TZ_LABEL,
+} from '../src/lib/paraguayTime';
+import {
+  colorForCloudTopScale,
+  colorForPrecipitationIntensity,
+  estimateCloudTopCelsiusFromRgba,
+  estimateRainFromRgba,
+  getCloudTopLegendStops,
+  getPrecipLegendStops,
+  intensityToRainRateAndDbz,
+} from '../src/components/radar/radarColorScales';
+import {
+  bearingCompass,
+  buildRegionalAriaSummary,
+  calculatePolylineKm,
+  haversineDistanceKm,
+  parseRadarUrlState,
+  serializeRadarUrlState,
+} from '../src/components/radar/radarTools';
+import {
+  fetchRainViewerRadar,
+  fetchRainViewerRadarStatus,
+} from '../src/services/openMeteoClient';
+import {
+  buildFieldCacheKey,
+  fieldWorkerManager,
+  radarFieldLru,
+} from '../src/components/radar/radarFieldCache';
+import {
+  computeFieldPixels,
+  quantizeZoneValue,
+} from '../src/components/radar/radarFieldComputation';
 import type { HourlyPoint } from '../src/services/weatherTypes';
 
 const ASUNCION = PARAGUAY_DEPARTMENTS[0];
@@ -35,7 +72,7 @@ function makeRawWeather(overrides: Partial<RawDepartmentWeather> = {}): RawDepar
   return {
     department: ASUNCION,
     timestamp: '2026-12-14T15:00',
-    modelRunTime: 'Observación: 15:00 PYST',
+    modelRunTime: 'Corrida Open-Meteo: 15:00 PYT',
     temperature: 28,
     apparentTemperature: 29,
     relativeHumidity: 62,
@@ -741,7 +778,7 @@ describe('parseOpenMeteoItem y buildPersonalizedAlertMessage (tasa 15-min y torm
 });
 
 describe('goesRadarMath (mampara radar satelital GOES-19 NOAA-ERR + Banda 13)', () => {
-  it('empareja timestamps de 10 minutos NOAA-ERR con la captura Banda 13 más cercana en hora PYST', () => {
+  it('empareja timestamps de 10 minutos NOAA-ERR con la captura Banda 13 más cercana en hora PYT', () => {
     const timeline = buildGoesRadarTimeline(
       [
         '20261214.180000',
@@ -760,8 +797,8 @@ describe('goesRadarMath (mampara radar satelital GOES-19 NOAA-ERR + Banda 13)', 
     assert.equal(timeline[0].errTime, '20261214.181000');
     assert.equal(timeline[timeline.length - 1].errTime, '20261214.191000');
     assert.equal(timeline[timeline.length - 1].band13Time, '20261214.191021');
-    const formatted = formatRealEarthTimePYST('20261214.191021');
-    assert.ok(formatted?.includes('PYST'));
+    const formatted = formatRealEarthTimePYT('20261214.191021');
+    assert.equal(formatted, '16:10 PYT');
   });
 
   it('filtra yunques secos (-50..-65°C sin lluvia ERR) y detecta lluvia NOAA-ERR + topes penetrantes fríos', () => {
@@ -798,6 +835,7 @@ describe('goesRadarMath (mampara radar satelital GOES-19 NOAA-ERR + Banda 13)', 
 
 import { parseRainViewerResponse } from '../src/services/openMeteoClient';
 import {
+  buildActiveLayerTags,
   buildUnifiedGoesTimeline,
   computeBackoffMs,
   computeDataAgeInfo,
@@ -887,3 +925,444 @@ describe('Fase 2: parseRainViewerResponse y radarLayerState', () => {
     assert.equal(selectRainViewerWindow(thirteen.slice(0, 3)).length, 3);
   });
 });
+
+describe('Fase 3: hora oficial PYT, Tope de Nube °C, GLM y honestidad de capas', () => {
+  it('unifica hora oficial de Paraguay PYT (UTC-3 permanente)', () => {
+    assert.equal(PARAGUAY_TZ_LABEL, 'PYT');
+    assert.equal(formatParaguayTime(Date.UTC(2026, 11, 15, 18, 5, 0), { withZone: true }), '15:05 PYT');
+    assert.equal(formatIsoLocalHourPYT('2026-12-15T15:40'), '15:40 PYT');
+    assert.equal(formatRealEarthTimePYT('20261215.100000'), '07:00 PYT');
+  });
+
+  it('convierte brillo IR Banda 13 a temperatura de tope nuboso en °C y asigna escala', () => {
+    assert.equal(band13BrightnessToCelsius(80), null);
+    const mid = band13BrightnessToCelsius(148);
+    assert.ok(mid !== null && mid <= -50 && mid >= -55);
+    const severe = band13BrightnessToCelsius(192);
+    assert.ok(severe !== null && severe <= -78);
+
+    assert.equal(colorForCloudTopCelsius(-15), null);
+    const cCyan = colorForCloudTopCelsius(-30);
+    const cRed = colorForCloudTopCelsius(-74);
+    const cMag = colorForCloudTopCelsius(-82);
+    assert.ok(cCyan && cCyan[2] > cCyan[0]);
+    assert.ok(cRed && cRed[0] > 210);
+    assert.ok(cMag && cMag[0] > 220 && cMag[2] > 230);
+  });
+
+  it('empareja rayos GLM en la línea de tiempo y etiqueta origen/validez de cada capa', () => {
+    const timeline = buildUnifiedGoesTimeline({
+      errTimes: ['20261215.100000', '20261215.101000'],
+      band13Times: ['20261215.100021', '20261215.101021'],
+      band13GradTimes: ['20261215.101021'],
+      geoColorTimes: ['20261215.101021'],
+      glmTimes: ['20261215.100100', '20261215.100900', '20261215.101030'],
+      maxFrames: 12,
+    });
+    assert.equal(timeline[0].glmDensityTime, '20261215.100100');
+    assert.equal(timeline[1].glmDensityTime, '20261215.101030');
+
+    const liveTags = buildActiveLayerTags({
+      forecastHourOffset: 0,
+      futureHourLabel: '10:00',
+      satelliteProduct: 'cloud_top',
+      satValidityLabel: '07:10 PYT',
+      showRadarOverlay: true,
+      precipSource: 'goes19',
+      goesRadarActive: true,
+      radarHasFrames: true,
+      radarValidityLabel: '07:10 PYT',
+      showLightningOverlay: true,
+      glmValidityLabel: '07:11 PYT',
+      showWindOverlay: true,
+      metricFocus: 'resumen',
+      modelRunValidityLabel: '07:00 PYT',
+    });
+    assert.equal(liveTags.length, 4);
+    assert.equal(liveTags[0].nature, 'observed');
+    assert.equal(liveTags[0].layerName, 'Tope de nube (°C)');
+    assert.equal(liveTags[2].id, 'lightning-glm');
+    assert.equal(liveTags[2].validityLabel, '07:11 PYT');
+    assert.equal(liveTags[3].nature, 'model');
+
+    const modelTags = buildActiveLayerTags({
+      forecastHourOffset: 4,
+      futureHourLabel: '11:00',
+      satelliteProduct: 'infrared',
+      satValidityLabel: '07:10 PYT',
+      showRadarOverlay: true,
+      precipSource: 'goes19',
+      goesRadarActive: true,
+      radarHasFrames: true,
+      radarValidityLabel: '07:10 PYT',
+      showLightningOverlay: true,
+      glmValidityLabel: '07:11 PYT',
+      showWindOverlay: false,
+      metricFocus: 'resumen',
+      modelRunValidityLabel: '07:00 PYT',
+    });
+    assert.equal(modelTags.length, 1);
+    assert.equal(modelTags[0].nature, 'model');
+    assert.ok(modelTags[0].validityLabel.includes('+4h'));
+  });
+});
+
+describe('Fase 4: escalas cuantitativas, daltonismo, regla km, estado URL y resumen regional', () => {
+  it('convierte intensidad a mm/h + dBZ y genera paletas estándar y daltónicas distinguibles', () => {
+    const light = intensityToRainRateAndDbz(0.25);
+    const heavy = intensityToRainRateAndDbz(0.9);
+    assert.ok(light.mmh >= 0.5 && light.mmh < heavy.mmh);
+    assert.ok(light.dbz >= 15 && heavy.dbz >= 45);
+
+    const stdWeak = colorForPrecipitationIntensity(0.28, false);
+    const cbWeak = colorForPrecipitationIntensity(0.28, true);
+    const cbSevere = colorForPrecipitationIntensity(0.88, true);
+    assert.ok(stdWeak && cbWeak && cbSevere);
+    // Paleta daltónica usa azul cielo (#38BDF8 -> B > R) para lluvia débil en lugar de verde puro
+    assert.ok(cbWeak[2] > cbWeak[0]);
+    assert.ok(cbSevere[0] > cbSevere[2]);
+
+    const ctCbCool = colorForCloudTopScale(-35, true);
+    const ctCbExtreme = colorForCloudTopScale(-82, true);
+    assert.ok(ctCbCool && ctCbExtreme);
+    // Luminancia creciente en escala Plasma daltónica para topes fríos extremos
+    const lumCool = ctCbCool[0] * 0.299 + ctCbCool[1] * 0.587 + ctCbCool[2] * 0.114;
+    const lumExtreme = ctCbExtreme[0] * 0.299 + ctCbExtreme[1] * 0.587 + ctCbExtreme[2] * 0.114;
+    assert.ok(lumExtreme > lumCool);
+
+    assert.ok(getPrecipLegendStops('resumen', 0, true).some((s) => s.label.includes('dBZ')));
+    assert.ok(getCloudTopLegendStops(true).some((s) => s.label.includes('°C')));
+  });
+
+  it('estima °C de tope nuboso y mm/h (dBZ) desde píxeles RGBA muestreados', () => {
+    const ctRgba = colorForCloudTopScale(-72, false)!;
+    const estimatedTemp = estimateCloudTopCelsiusFromRgba(ctRgba[0], ctRgba[1], ctRgba[2], ctRgba[3], false);
+    assert.ok(estimatedTemp !== null && Math.abs(estimatedTemp - -72) <= 4);
+
+    const rainRgba = colorForPrecipitationIntensity(0.75, true)!;
+    const estimatedRain = estimateRainFromRgba(rainRgba[0], rainRgba[1], rainRgba[2], rainRgba[3], true);
+    assert.ok(estimatedRain !== null && estimatedRain.mmh >= 15 && estimatedRain.dbz >= 40);
+  });
+
+  it('calcula distancia Haversine en km, polilínea y rumbo entre puntos de Paraguay', () => {
+    // Asunción (-25.2637, -57.5759) -> Ciudad del Este (-25.5097, -54.6111) ~299 km rumbo E
+    const dist = haversineDistanceKm(-25.2637, -57.5759, -25.5097, -54.6111);
+    assert.ok(dist >= 290 && dist <= 310);
+    assert.equal(bearingCompass(-25.2637, -57.5759, -25.5097, -54.6111), 'E');
+    assert.equal(calculatePolylineKm([{ lat: -25.26, lon: -57.57 }]), 0);
+  });
+
+  it('serializa y parsea estado de vista y capas en URL (?lat=&lon=&z=&layer=&t=)', () => {
+    const query = serializeRadarUrlState('?dept=asuncion', {
+      lat: -25.264,
+      lon: -57.576,
+      z: 8,
+      satelliteProduct: 'cloud_top',
+      showRadarOverlay: true,
+      showLightningOverlay: true,
+      showWindOverlay: true,
+      precipSource: 'goes19',
+      colorblindSafe: true,
+      forecastHourOffset: 3,
+    });
+    assert.ok(query.includes('lat=-25.264'));
+    assert.ok(query.includes('lon=-57.576'));
+    assert.ok(query.includes('z=8'));
+    assert.ok(query.includes('layer=cloud_top%2Bgoes%2Bglm%2Bwind%2Bcb'));
+    assert.ok(query.includes('t=%2B3h'));
+
+    const parsed = parseRadarUrlState(query);
+    assert.equal(parsed.lat, -25.264);
+    assert.equal(parsed.lon, -57.576);
+    assert.equal(parsed.z, 8);
+    assert.equal(parsed.satelliteProduct, 'cloud_top');
+    assert.equal(parsed.showRadarOverlay, true);
+    assert.equal(parsed.showLightningOverlay, true);
+    assert.equal(parsed.showWindOverlay, true);
+    assert.equal(parsed.colorblindSafe, true);
+    assert.equal(parsed.forecastHourOffset, 3);
+
+    // Rechaza coordenadas fuera de la región
+    const invalid = parseRadarUrlState('?lat=55.0&lon=12.0&z=2');
+    assert.equal(invalid.lat, undefined);
+    assert.equal(invalid.z, undefined);
+  });
+
+  it('construye resumen regional accesible por Chaco, Norte/Este y Centro/Sur', () => {
+    const asu = PARAGUAY_DEPARTMENTS.find((d) => d.id === 'asuncion')!;
+    const ap = PARAGUAY_DEPARTMENTS.find((d) => d.id === 'alto_parana')!;
+    const boq = PARAGUAY_DEPARTMENTS.find((d) => d.id === 'boqueron')!;
+    const summary = buildRegionalAriaSummary(
+      [
+        evaluateDepartmentHazards(makeRawWeather({ department: asu, temperature: 31 }), DEFAULT_PREFERENCES),
+        evaluateDepartmentHazards(makeRawWeather({ department: ap, temperature: 35, precipitation: 12 }), DEFAULT_PREFERENCES),
+        evaluateDepartmentHazards(makeRawWeather({ department: boq, temperature: 29 }), DEFAULT_PREFERENCES),
+      ],
+      'resumen',
+      0
+    );
+    assert.ok(summary.includes('Chaco:'));
+    assert.ok(summary.includes('Norte y Este:'));
+    assert.ok(summary.includes('Centro y Sur:'));
+  });
+});
+
+describe('Fase 5: rendimiento, worker, memoización y resiliencia de fuentes', () => {
+  it('fetchRainViewerRadarStatus maneja respuestas válidas, vacías, 429, 500 y fallo de red', async () => {
+    // 1. Respuesta válida 200 con cuadros pasados
+    const mockValidFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          host: 'https://tilecache.rainviewer.com',
+          generated: 1700000000,
+          radar: {
+            past: [
+              { time: 1700000000, path: '/v2/radar/1700000000/256/{z}/{x}/{y}/2/0_0.png' },
+              { time: 1700000600, path: '/v2/radar/1700000600/256/{z}/{x}/{y}/2/0_0.png' },
+            ],
+            nowcast: [{ time: 1700001200, path: '/v2/radar/nowcast' }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const validResult = await fetchRainViewerRadarStatus(mockValidFetch, 1);
+    assert.equal(validResult.ok, true);
+    if (validResult.ok) {
+      assert.equal(validResult.data.frames.length, 2);
+      assert.equal(validResult.data.host, 'https://tilecache.rainviewer.com');
+    }
+
+    const dataDirect = await fetchRainViewerRadar(mockValidFetch);
+    assert.ok(dataDirect);
+    assert.equal(dataDirect?.frames.length, 2);
+
+    // 2. Respuesta 200 pero sin cuadros de radar
+    const mockEmptyFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          host: 'https://tilecache.rainviewer.com',
+          radar: { past: [] },
+        }),
+        { status: 200 }
+      );
+    const emptyResult = await fetchRainViewerRadarStatus(mockEmptyFetch, 1);
+    assert.equal(emptyResult.ok, false);
+    if (!emptyResult.ok) {
+      assert.ok(emptyResult.error.includes('sin cuadros'));
+    }
+
+    // 3. Límite de tasa HTTP 429
+    const mock429Fetch: typeof fetch = async () =>
+      new Response('Too Many Requests', { status: 429 });
+    const res429 = await fetchRainViewerRadarStatus(mock429Fetch, 1);
+    assert.equal(res429.ok, false);
+    if (!res429.ok) {
+      assert.equal(res429.status, 429);
+      assert.ok(res429.error.includes('429'));
+    }
+
+    // 4. Error interno de servidor HTTP 500
+    const mock500Fetch: typeof fetch = async () =>
+      new Response('Internal Server Error', { status: 500 });
+    const res500 = await fetchRainViewerRadarStatus(mock500Fetch, 1);
+    assert.equal(res500.ok, false);
+    if (!res500.ok) {
+      assert.equal(res500.status, 500);
+      assert.ok(res500.error.includes('500'));
+    }
+
+    // 5. Fallo de red (TypeError)
+    const mockNetworkError: typeof fetch = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const resNet = await fetchRainViewerRadarStatus(mockNetworkError, 1);
+    assert.equal(resNet.ok, false);
+    if (!resNet.ok) {
+      assert.ok(resNet.error.includes('Failed to fetch'));
+    }
+  });
+
+  it('radarFieldLru almacena, recupera y expulsa entradas excedentes respetando límite LRU de 32 elementos', () => {
+    radarFieldLru.clear();
+    assert.equal(radarFieldLru.size(), 0);
+
+    const dummyBuffer = new Uint8ClampedArray(16);
+    dummyBuffer[0] = 255;
+
+    radarFieldLru.set('key-1', dummyBuffer);
+    assert.equal(radarFieldLru.size(), 1);
+    assert.equal(radarFieldLru.get('key-1')?.[0], 255);
+    assert.equal(radarFieldLru.get('missing-key'), null);
+
+    // Llenar más de 32 entradas
+    for (let i = 2; i <= 35; i++) {
+      const b = new Uint8ClampedArray(4);
+      b[0] = i;
+      radarFieldLru.set(`key-${i}`, b);
+    }
+    assert.equal(radarFieldLru.size(), 32);
+    // 'key-1' fue el más antiguo y debió ser expulsado
+    assert.equal(radarFieldLru.get('key-1'), null);
+    // 'key-35' debe estar presente
+    assert.equal(radarFieldLru.get('key-35')?.[0], 35);
+    radarFieldLru.clear();
+  });
+
+  it('buildFieldCacheKey genera clave determinista basada en hora, foco, umbrales y vista', () => {
+    const k1 = buildFieldCacheKey({
+      hourOffset: 2,
+      focus: 'resumen',
+      rainThreshold: 15,
+      windThreshold: 60,
+      heatThreshold: 38,
+      uvThreshold: 8,
+      aqiThreshold: 120,
+      colorblindSafe: false,
+      satelliteProduct: 'infrared',
+      radarOn: true,
+      gridW: 112,
+      gridH: 66,
+      zoom: 6,
+      centerLat: -23.456,
+      centerLon: -57.789,
+      deptsCount: 19,
+    });
+    const k2 = buildFieldCacheKey({
+      hourOffset: 2,
+      focus: 'resumen',
+      rainThreshold: 15,
+      windThreshold: 60,
+      heatThreshold: 38,
+      uvThreshold: 8,
+      aqiThreshold: 120,
+      colorblindSafe: false,
+      satelliteProduct: 'infrared',
+      radarOn: true,
+      gridW: 112,
+      gridH: 66,
+      zoom: 6,
+      centerLat: -23.456,
+      centerLon: -57.789,
+      deptsCount: 19,
+    });
+    const k3 = buildFieldCacheKey({
+      hourOffset: 3, // Cambia hora
+      focus: 'resumen',
+      rainThreshold: 15,
+      windThreshold: 60,
+      heatThreshold: 38,
+      uvThreshold: 8,
+      aqiThreshold: 120,
+      colorblindSafe: false,
+      satelliteProduct: 'infrared',
+      radarOn: true,
+      gridW: 112,
+      gridH: 66,
+      zoom: 6,
+      centerLat: -23.456,
+      centerLon: -57.789,
+      deptsCount: 19,
+    });
+    assert.equal(k1, k2);
+    assert.notEqual(k1, k3);
+  });
+
+  it('computeFieldPixels y quantizeZoneValue respetan honestidad en vivo y calculan zonas en modo modelo', () => {
+    assert.equal(quantizeZoneValue(0.1), 0);
+    assert.equal(quantizeZoneValue(0.35), 0.3);
+    assert.equal(quantizeZoneValue(0.55), 0.56);
+    assert.equal(quantizeZoneValue(0.8), 0.85);
+
+    const depts = [
+      evaluateDepartmentHazards(
+        makeRawWeather({
+          department: ASUNCION,
+          temperature: 30,
+          precipitation: 14,
+          weatherCode: 95,
+          windGusts: 65,
+        }),
+        DEFAULT_PREFERENCES
+      ),
+    ];
+
+    const samplePoints = [
+      { lat: -25.26, lng: -57.57 },
+      { lat: -25.30, lng: -57.50 },
+    ];
+
+    // Modo En Vivo General (hourOffset=0, focus='resumen'): no calcula IDW falso
+    const livePixels = computeFieldPixels({
+      gridW: 2,
+      gridH: 1,
+      w: 200,
+      h: 100,
+      samplePoints,
+      depts,
+      hourOffset: 0,
+      focus: 'resumen',
+      radarOn: true,
+      satelliteProduct: 'infrared',
+      rainThreshold: 15,
+      windThreshold: 60,
+      heatThreshold: 38,
+      uvThreshold: 8,
+      aqiThreshold: 120,
+      colorblindSafe: false,
+    });
+    assert.equal(livePixels.length, 8);
+    // En vivo resumen -> todos los bytes son 0 (honestidad)
+    assert.equal(livePixels.every((b) => b === 0), true);
+
+    // Modo Modelo (+3h): genera píxeles con alpha > 0
+    const modelPixels = computeFieldPixels({
+      gridW: 2,
+      gridH: 1,
+      w: 200,
+      h: 100,
+      samplePoints,
+      depts,
+      hourOffset: 3,
+      focus: 'resumen',
+      radarOn: true,
+      satelliteProduct: 'cloud_top',
+      rainThreshold: 15,
+      windThreshold: 60,
+      heatThreshold: 38,
+      uvThreshold: 8,
+      aqiThreshold: 120,
+      colorblindSafe: true,
+    });
+    assert.equal(modelPixels.length, 8);
+    // Debe contener algún valor de píxel renderizado
+    assert.ok(modelPixels.some((b) => b > 0));
+
+    // fieldWorkerManager.computeSync almacena en caché LRU
+    const testKey = 'test-sync-key';
+    const syncBuf = fieldWorkerManager.computeSync(
+      {
+        gridW: 2,
+        gridH: 1,
+        w: 200,
+        h: 100,
+        samplePoints,
+        depts,
+        hourOffset: 3,
+        focus: 'resumen',
+        radarOn: true,
+        satelliteProduct: 'cloud_top',
+        rainThreshold: 15,
+        windThreshold: 60,
+        heatThreshold: 38,
+        uvThreshold: 8,
+        aqiThreshold: 120,
+        colorblindSafe: false,
+      },
+      testKey
+    );
+    assert.equal(syncBuf.length, 8);
+    assert.equal(radarFieldLru.get(testKey), syncBuf);
+    radarFieldLru.clear();
+  });
+});
+

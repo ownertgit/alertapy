@@ -154,8 +154,23 @@ export function interpolateFieldAtLatLon(
   };
 }
 
-export function colorForRadarValue(v: number): [number, number, number, number] | null {
+export function colorForRadarValue(
+  v: number,
+  colorblindSafe = false
+): [number, number, number, number] | null {
   if (v < 0.16) return null;
+  if (colorblindSafe) {
+    if (v < 0.44) {
+      const t = (v - 0.16) / 0.28;
+      return [56, 189, 248, Math.round(72 + t * 68)];
+    }
+    if (v < 0.7) {
+      const t = (v - 0.44) / 0.26;
+      return [250, Math.round(204 - t * 24), 21, Math.round(140 + t * 38)];
+    }
+    const t = Math.min(1, (v - 0.7) / 0.3);
+    return [Math.round(234 + t * 14), Math.round(88 + t * 26), Math.round(12 + t * 144), Math.round(182 + t * 38)];
+  }
   if (v < 0.44) {
     const t = (v - 0.16) / 0.28;
     return [34, 197, 94, Math.round(58 + t * 72)];

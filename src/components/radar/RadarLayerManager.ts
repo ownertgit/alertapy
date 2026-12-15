@@ -1,6 +1,6 @@
 import L from 'leaflet';
 import type { RainViewerData } from '../../services/weatherTypes';
-import { createGoesRadarGridLayer } from './goesRadarGridLayer';
+import { createCloudTopCelsiusGridLayer, createGoesRadarGridLayer } from './goesRadarGridLayer';
 import {
   computeBackoffMs,
   isParaguayChacoLikelyUncoveredByDoppler,
@@ -29,6 +29,7 @@ export interface RadarLayerHealthSnapshot {
   satellite: LayerHealthStatus;
   goesRadar: LayerHealthStatus;
   rainviewer: LayerHealthStatus;
+  lightning: LayerHealthStatus;
 }
 
 const MAX_AUTO_RETRIES = 3;
@@ -49,10 +50,13 @@ function buildRealEarthTileUrl(product: SatelliteProduct, time: string | null, c
 export class RadarLayerManager {
   private map: L.Map;
   private satPool = new Map<string, PooledTileEntry>();
+  private cloudTopPool = new Map<string, PooledGridEntry>();
   private goesPool = new Map<string, PooledGridEntry>();
+  private glmPool = new Map<string, PooledTileEntry>();
   private rvPool = new Map<string, PooledTileEntry>();
   private rvCoverageLayer: L.TileLayer | null = null;
   private activeSatProduct: SatelliteProduct | null = null;
+  private activeColorblindSafe = false;
   private activeRvHost: string | null = null;
   private coverageTileCache = new Map<string, Uint8ClampedArray | null>();
   private rvPreloadTimer: number | null = null;
@@ -63,6 +67,7 @@ export class RadarLayerManager {
     satellite: 'idle',
     goesRadar: 'idle',
     rainviewer: 'idle',
+    lightning: 'idle',
   };
   private destroyed = false;
 
@@ -77,7 +82,8 @@ export class RadarLayerManager {
     if (
       next.satellite === this.currentHealth.satellite &&
       next.goesRadar === this.currentHealth.goesRadar &&
-      next.rainviewer === this.currentHealth.rainviewer
+      next.rainviewer === this.currentHealth.rainviewer &&
+      next.lightning === this.currentHealth.lightning
     ) {
       return;
     }
@@ -112,6 +118,17 @@ export class RadarLayerManager {
       this.map.removeLayer(entry.layer);
     }
     this.satPool.clear();
+    for (const entry of this.cloudTopPool.values()) {
+      this.map.removeLayer(entry.layer);
+    }
+    this.cloudTopPool.clear();
+  }
+
+  private clearGlmPool(): void {
+    for (const entry of this.glmPool.values()) {
+      this.map.removeLayer(entry.layer);
+    }
+    this.glmPool.clear();
   }
 
   private clearGoesPool(): void {
@@ -193,9 +210,58 @@ export class RadarLayerManager {
     return entry;
   }
 
+  private ensureCloudTopEntry(
+    key: string,
+    band13Time: string | null,
+    cacheBucket: number,
+    initialOpacity: number,
+    colorblindSafe: boolean
+  ): PooledGridEntry {
+    const existing = this.cloudTopPool.get(key);
+    if (existing) return existing;
+
+    const entry: PooledGridEntry = {
+      key,
+      status: 'loading',
+      hasData: true,
+      layer: null as unknown as L.GridLayer,
+    };
+
+    const layer = createCloudTopCelsiusGridLayer({
+      pane: 'satIrPane',
+      opacity: initialOpacity,
+      band13Time,
+      cacheBucket,
+      colorblindSafe,
+      onStatus: (hasData) => {
+        entry.hasData = hasData;
+        entry.status = hasData ? 'ok' : 'error';
+        if (hasData) {
+          this.retryAttempts.set('satellite', 0);
+          this.clearBackoff('satellite');
+        }
+        if (this.cloudTopPool.get(key) === entry) {
+          this.emitHealth({ satellite: entry.status });
+        }
+      },
+    });
+
+    layer.on('load', () => {
+      if (entry.hasData) {
+        entry.status = 'ok';
+        this.emitHealth({ satellite: 'ok' });
+      }
+    });
+
+    entry.layer = layer;
+    layer.addTo(this.map);
+    this.cloudTopPool.set(key, entry);
+    return entry;
+  }
+
   /**
-   * Precarga todos los cuadros del satélite en `satIrPane` y alterna únicamente
-   * la opacidad. En modo +12h (`visible = false`), oculta sin destruir capas.
+   * Precarga todos los cuadros del satélite en `satIrPane` (incluido Tope °C sobre Banda 13)
+   * y alterna únicamente opacidad. En modo +12h (`visible = false`), oculta sin destruir capas.
    */
   public syncSatellitePool(params: {
     product: SatelliteProduct;
@@ -203,17 +269,35 @@ export class RadarLayerManager {
     activeIndex: number;
     cacheBucket: number;
     visible: boolean;
+    opacity?: number;
+    colorblindSafe?: boolean;
   }): void {
-    const { product, frames, activeIndex, cacheBucket, visible } = params;
+    const {
+      product,
+      frames,
+      activeIndex,
+      cacheBucket,
+      visible,
+      opacity = 1,
+      colorblindSafe = false,
+    } = params;
 
     if (this.activeSatProduct !== product) {
       this.clearSatPool();
       this.activeSatProduct = product;
     }
+    if (this.activeColorblindSafe !== colorblindSafe) {
+      this.activeColorblindSafe = colorblindSafe;
+      for (const entry of this.cloudTopPool.values()) {
+        this.map.removeLayer(entry.layer);
+      }
+      this.cloudTopPool.clear();
+      this.clearGoesPool();
+    }
 
     const satPane = this.map.getPane('satIrPane');
     if (satPane) {
-      satPane.style.mixBlendMode = product === 'geocolor' ? 'normal' : 'screen';
+      satPane.style.mixBlendMode = product === 'geocolor' || product === 'cloud_top' ? 'normal' : 'screen';
       satPane.style.filter =
         product === 'infrared'
           ? 'brightness(1.16) contrast(2.35)'
@@ -222,7 +306,49 @@ export class RadarLayerManager {
           : 'none';
     }
 
-    const targetOpacity = product === 'geocolor' ? 0.9 : 1;
+    const baseOpacity = product === 'geocolor' ? 0.9 : product === 'cloud_top' ? 0.88 : 1;
+    const targetOpacity = Math.max(0, Math.min(1, baseOpacity * opacity));
+
+    if (product === 'cloud_top') {
+      if (frames.length === 0) {
+        const fallbackKey = `cloud_top:bucket:${cacheBucket}`;
+        for (const [k, entry] of this.cloudTopPool.entries()) {
+          if (k !== fallbackKey) {
+            this.map.removeLayer(entry.layer);
+            this.cloudTopPool.delete(k);
+          }
+        }
+        const entry = this.ensureCloudTopEntry(fallbackKey, null, cacheBucket, visible ? targetOpacity : 0, colorblindSafe);
+        entry.layer.setOpacity(visible ? targetOpacity : 0);
+        this.emitHealth({ satellite: visible ? entry.status : 'idle' });
+        return;
+      }
+
+      const clampedIdx = Math.min(Math.max(0, activeIndex), frames.length - 1);
+      const activeFrame = frames[clampedIdx];
+      const activeKey = `cloud_top:${activeFrame.band13Time}`;
+      const desiredKeys = new Set(frames.map((f) => `cloud_top:${f.band13Time}`));
+
+      for (const [k, entry] of this.cloudTopPool.entries()) {
+        if (!desiredKeys.has(k)) {
+          this.map.removeLayer(entry.layer);
+          this.cloudTopPool.delete(k);
+        }
+      }
+
+      const activeEntry = this.ensureCloudTopEntry(activeKey, activeFrame.band13Time, cacheBucket, visible ? targetOpacity : 0, colorblindSafe);
+      for (let i = 0; i < frames.length; i++) {
+        if (i === clampedIdx) continue;
+        const t = frames[i].band13Time;
+        this.ensureCloudTopEntry(`cloud_top:${t}`, t, cacheBucket, 0, colorblindSafe);
+      }
+
+      for (const [k, entry] of this.cloudTopPool.entries()) {
+        entry.layer.setOpacity(visible && k === activeKey ? targetOpacity : 0);
+      }
+      this.emitHealth({ satellite: visible ? activeEntry.status : 'idle' });
+      return;
+    }
 
     if (frames.length === 0) {
       const fallbackKey = `${product}:bucket:${cacheBucket}`;
@@ -262,7 +388,6 @@ export class RadarLayerManager {
       }
     }
 
-    // Prioridad 1: garantizar el cuadro activo inmediatamente
     const activeFrame = frames[clampedIdx];
     const activeEntry = this.ensureSatTileEntry(
       activeKey,
@@ -272,14 +397,12 @@ export class RadarLayerManager {
       visible ? targetOpacity : 0
     );
 
-    // Prioridad 2: precargar resto de cuadros del loop de 2 h con opacidad 0
     for (let i = 0; i < frames.length; i++) {
       if (i === clampedIdx) continue;
       const t = getTime(frames[i]);
       this.ensureSatTileEntry(`${product}:${t}`, product, t, cacheBucket, 0);
     }
 
-    // Alternar solo opacidad sobre capas existentes (cero parpadeo)
     for (const [k, entry] of this.satPool.entries()) {
       entry.layer.setOpacity(visible && k === activeKey ? targetOpacity : 0);
     }
@@ -289,7 +412,8 @@ export class RadarLayerManager {
 
   private ensureGoesGridEntry(
     frame: UnifiedTimelineFrame,
-    initialOpacity: number
+    initialOpacity: number,
+    colorblindSafe: boolean
   ): PooledGridEntry {
     const key = `${frame.errTime}|${frame.band13Time}`;
     const existing = this.goesPool.get(key);
@@ -307,6 +431,7 @@ export class RadarLayerManager {
       opacity: initialOpacity,
       errTime: frame.errTime,
       band13Time: frame.band13Time,
+      colorblindSafe,
       onStatus: (hasData) => {
         entry.hasData = hasData;
         entry.status = hasData ? 'ok' : 'error';
@@ -340,8 +465,11 @@ export class RadarLayerManager {
     frames: UnifiedTimelineFrame[];
     activeIndex: number;
     visible: boolean;
+    opacity?: number;
+    colorblindSafe?: boolean;
   }): void {
-    const { frames, activeIndex, visible } = params;
+    const { frames, activeIndex, visible, opacity = 0.86, colorblindSafe = false } = params;
+    const targetOpacity = Math.max(0, Math.min(1, opacity));
 
     if (frames.length === 0) {
       for (const entry of this.goesPool.values()) {
@@ -363,14 +491,14 @@ export class RadarLayerManager {
     const activeFrame = frames[clampedIdx];
     const activeKey = `${activeFrame.errTime}|${activeFrame.band13Time}`;
 
-    const activeEntry = this.ensureGoesGridEntry(activeFrame, visible ? 0.86 : 0);
+    const activeEntry = this.ensureGoesGridEntry(activeFrame, visible ? targetOpacity : 0, colorblindSafe);
     for (let i = 0; i < frames.length; i++) {
       if (i === clampedIdx) continue;
-      this.ensureGoesGridEntry(frames[i], 0);
+      this.ensureGoesGridEntry(frames[i], 0, colorblindSafe);
     }
 
     for (const [k, entry] of this.goesPool.entries()) {
-      entry.layer.setOpacity(visible && k === activeKey ? 0.86 : 0);
+      entry.layer.setOpacity(visible && k === activeKey ? targetOpacity : 0);
     }
 
     this.emitHealth({ goesRadar: visible ? activeEntry.status : 'idle' });
@@ -483,8 +611,10 @@ export class RadarLayerManager {
     focusLat: number;
     focusLon: number;
     fetchError: string | null;
+    opacity?: number;
   }): void {
-    const { radarData, activeIndex, visible, focusLat, focusLon, fetchError } = params;
+    const { radarData, activeIndex, visible, focusLat, focusLon, fetchError, opacity = 0.72 } = params;
+    const targetOpacity = Math.max(0, Math.min(1, opacity));
 
     if (!visible) {
       this.clearRvPreloadTimer();
@@ -525,10 +655,10 @@ export class RadarLayerManager {
 
     const clampedIdx = Math.min(Math.max(0, activeIndex), radarData.frames.length - 1);
     const activeFrame = radarData.frames[clampedIdx];
-    const activeEntry = this.ensureRvTileEntry(radarData.host, activeFrame.path, 0.72);
+    const activeEntry = this.ensureRvTileEntry(radarData.host, activeFrame.path, targetOpacity);
 
     for (const [path, entry] of this.rvPool.entries()) {
-      entry.layer.setOpacity(path === activeFrame.path ? 0.72 : 0);
+      entry.layer.setOpacity(path === activeFrame.path ? targetOpacity : 0);
     }
 
     const pendingPaths: string[] = [];
@@ -587,7 +717,119 @@ export class RadarLayerManager {
     });
   }
 
-  public retry(target: 'all' | 'satellite' | 'goesRadar' | 'rainviewer' = 'all'): void {
+  private ensureGlmEntry(time: string | null, cacheBucket: number, initialOpacity: number): PooledTileEntry {
+    const key = time ? `glm:${time}` : `glm:bucket:${cacheBucket}`;
+    const existing = this.glmPool.get(key);
+    if (existing) return existing;
+
+    const query = time ? `time=${encodeURIComponent(time)}` : `v=${cacheBucket}`;
+    const url = `https://realearth.ssec.wisc.edu/tiles/glmgroupdensity/{z}/{x}/{y}.png?${query}`;
+    const layer = L.tileLayer(url, {
+      pane: 'lightningPane',
+      maxNativeZoom: 7,
+      maxZoom: 14,
+      opacity: initialOpacity,
+      errorTileUrl: TRANSPARENT_TILE,
+    });
+
+    const entry: PooledTileEntry = {
+      key,
+      layer,
+      status: 'loading',
+      loadedTiles: 0,
+      erroredTiles: 0,
+    };
+
+    layer.on('tileload', () => {
+      entry.loadedTiles += 1;
+      entry.status = 'ok';
+      this.retryAttempts.set('lightning', 0);
+      this.clearBackoff('lightning');
+      if (this.glmPool.get(key) === entry) {
+        this.emitHealth({ lightning: 'ok' });
+      }
+    });
+
+    layer.on('tileerror', () => {
+      entry.erroredTiles += 1;
+      if (entry.loadedTiles === 0 && entry.erroredTiles >= 3) {
+        entry.status = 'error';
+        this.emitHealth({ lightning: 'error' });
+        this.scheduleRetry('lightning', () => {
+          if (this.glmPool.get(key) === entry) {
+            this.map.removeLayer(entry.layer);
+            this.glmPool.delete(key);
+            this.ensureGlmEntry(time, cacheBucket, layer.options.opacity ?? 0);
+          }
+        });
+      }
+    });
+
+    layer.addTo(this.map);
+    this.glmPool.set(key, entry);
+    return entry;
+  }
+
+  public syncGlmLightningPool(params: {
+    frames: UnifiedTimelineFrame[];
+    activeIndex: number;
+    latestGlmTime: string | null;
+    cacheBucket: number;
+    visible: boolean;
+    opacity?: number;
+  }): void {
+    const { frames, activeIndex, latestGlmTime, cacheBucket, visible, opacity = 0.92 } = params;
+    const targetOpacity = Math.max(0, Math.min(1, opacity));
+
+    if (!visible) {
+      for (const entry of this.glmPool.values()) {
+        entry.layer.setOpacity(0);
+      }
+      this.emitHealth({ lightning: 'idle' });
+      return;
+    }
+
+    if (frames.length === 0) {
+      const entry = this.ensureGlmEntry(latestGlmTime, cacheBucket, targetOpacity);
+      entry.layer.setOpacity(targetOpacity);
+      this.emitHealth({ lightning: entry.status });
+      return;
+    }
+
+    const clampedIdx = Math.min(Math.max(0, activeIndex), frames.length - 1);
+    const activeFrame = frames[clampedIdx];
+    const resolveGlmTime = (f: UnifiedTimelineFrame, idx: number): string | null =>
+      (idx === frames.length - 1 && latestGlmTime ? latestGlmTime : f.glmDensityTime || latestGlmTime) || null;
+
+    const activeTime = resolveGlmTime(activeFrame, clampedIdx);
+    const activeKey = activeTime ? `glm:${activeTime}` : `glm:bucket:${cacheBucket}`;
+    const desiredKeys = new Set(
+      frames.map((f, idx) => {
+        const t = resolveGlmTime(f, idx);
+        return t ? `glm:${t}` : `glm:bucket:${cacheBucket}`;
+      })
+    );
+
+    for (const [k, entry] of this.glmPool.entries()) {
+      if (!desiredKeys.has(k)) {
+        this.map.removeLayer(entry.layer);
+        this.glmPool.delete(k);
+      }
+    }
+
+    const activeEntry = this.ensureGlmEntry(activeTime, cacheBucket, targetOpacity);
+    for (let i = 0; i < frames.length; i++) {
+      if (i === clampedIdx) continue;
+      this.ensureGlmEntry(resolveGlmTime(frames[i], i), cacheBucket, 0);
+    }
+
+    for (const [k, entry] of this.glmPool.entries()) {
+      entry.layer.setOpacity(k === activeKey ? targetOpacity : 0);
+    }
+    this.emitHealth({ lightning: activeEntry.status });
+  }
+
+  public retry(target: 'all' | 'satellite' | 'goesRadar' | 'rainviewer' | 'lightning' = 'all'): void {
     if (target === 'all' || target === 'satellite') {
       this.retryAttempts.set('satellite', 0);
       this.clearBackoff('satellite');
@@ -606,6 +848,12 @@ export class RadarLayerManager {
       this.clearRvPool();
       this.emitHealth({ rainviewer: 'loading' });
     }
+    if (target === 'all' || target === 'lightning') {
+      this.retryAttempts.set('lightning', 0);
+      this.clearBackoff('lightning');
+      this.clearGlmPool();
+      this.emitHealth({ lightning: 'loading' });
+    }
   }
 
   public destroy(): void {
@@ -613,8 +861,10 @@ export class RadarLayerManager {
     for (const k of this.backoffTimers.keys()) {
       this.clearBackoff(k);
     }
+    this.clearRvPreloadTimer();
     this.clearSatPool();
     this.clearGoesPool();
+    this.clearGlmPool();
     this.clearRvPool();
     if (this.rvCoverageLayer) {
       this.map.removeLayer(this.rvCoverageLayer);

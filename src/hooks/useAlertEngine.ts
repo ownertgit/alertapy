@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatParaguayTime } from '../lib/paraguayTime';
 import {
   evaluateDepartmentHazards,
   findUpcomingDepartmentRisk,
@@ -163,12 +164,7 @@ export function useAlertEngine(
       }
 
       if (msg && decision.shouldDispatch) {
-        const timeLabel = new Date().toLocaleTimeString('es-PY', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          timeZone: 'America/Asuncion',
-        });
+        const timeLabel = formatParaguayTime(Date.now(), { includeSeconds: true });
 
         const canNotifySystem = prefs.pushEnabled && pushPermission === 'granted';
         const allowAutoSiren =
@@ -236,12 +232,7 @@ export function useAlertEngine(
       }
 
       if (advWarning && advDecision.shouldDispatch) {
-        const timeLabel = new Date().toLocaleTimeString('es-PY', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          timeZone: 'America/Asuncion',
-        });
+        const timeLabel = formatParaguayTime(Date.now(), { includeSeconds: true });
 
         const canNotifySystem = prefs.pushEnabled && pushPermission === 'granted';
         const dispatchAdvNotification = canNotifySystem
@@ -342,12 +333,7 @@ export function useAlertEngine(
       [
         {
           id: `test-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString('es-PY', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            timeZone: 'America/Asuncion',
-          }),
+          timestamp: formatParaguayTime(Date.now(), { includeSeconds: true }),
           departmentId: deptId,
           departmentName: deptName,
           severity: 'peligro' as HazardSeverity,
@@ -391,12 +377,7 @@ export function useAlertEngine(
 
       const logItem: AlertLogItem = {
         id: `dispatch-${Date.now()}`,
-        timestamp: new Date().toLocaleTimeString('es-PY', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          timeZone: 'America/Asuncion',
-        }),
+        timestamp: formatParaguayTime(Date.now(), { includeSeconds: true }),
         departmentId: params.targetId,
         departmentName: params.targetName,
         severity: params.severity,

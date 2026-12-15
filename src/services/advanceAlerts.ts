@@ -1,3 +1,4 @@
+import { PARAGUAY_TZ_LABEL } from '../lib/paraguayTime';
 import { SEVERITY_RANK } from '../lib/severity';
 import { projectDepartmentWeatherAtHour } from './openMeteoClient';
 import { buildPersonalizedAlertMessage } from './pushService';
@@ -86,8 +87,8 @@ export function findUpcomingDepartmentRisk(
         severity: projected.overallSeverity,
         matchedHazards: filteredHazards,
         matchedHazardTypes: filteredTypes,
-        title: `${simPrefix}${sevLabel} (en ${h}h · ${arrivalTime} PYST) · ${dw.department.name}`,
-        body: `${simPrefix}Pronóstico para las ${arrivalTime} PYST (dentro de ${h} h): ${filteredHazards.join(' · ')}. Prepárese con anticipación.`,
+        title: `${simPrefix}${sevLabel} (en ${h}h · ${arrivalTime} ${PARAGUAY_TZ_LABEL}) · ${dw.department.name}`,
+        body: `${simPrefix}Pronóstico para las ${arrivalTime} ${PARAGUAY_TZ_LABEL} (dentro de ${h} h): ${filteredHazards.join(' · ')}. Prepárese con anticipación.`,
       };
     }
   }

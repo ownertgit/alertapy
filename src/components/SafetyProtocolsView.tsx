@@ -25,7 +25,7 @@ export const SafetyProtocolsView: React.FC<SafetyProtocolsViewProps> = ({ onOpen
       title: 'Calor Excesivo, Ola de Calor y Golpe de Calor',
       lead: 'Con temperaturas de 38–42 °C y humedad del Chaco o Región Oriental, la sensación térmica supera fácilmente los 44 °C, provocando deshidratación rápida y golpe de calor.',
       rules: [
-        'Hidrátese con agua fresca cada 20–30 minutos aunque no sienta sed; evite alcohol, tereré muy azucarado o bebidas con cafeína durante el pico térmico (11:00 a 16:30 PYST).',
+        'Hidrátese con agua fresca cada 20–30 minutos aunque no sienta sed; evite alcohol, tereré muy azucarado o bebidas con cafeína durante el pico térmico (11:00 a 16:30 PYT).',
         'Nunca deje niños, adultos mayores ni mascotas dentro de vehículos estacionados, ni siquiera por pocos minutos: el habitáculo supera los 60 °C en menos de 10 minutos.',
         'Ante mareos, piel roja y seca, confusión o náuseas, traslade a la persona a la sombra, aplique paños fríos en cuello, axilas e ingles y llame de inmediato al 131 (SEME).',
       ],
@@ -38,7 +38,7 @@ export const SafetyProtocolsView: React.FC<SafetyProtocolsViewProps> = ({ onOpen
       lead: 'En gran parte del año Paraguay alcanza índices UV entre 9 y 13, donde la radiación solar causa quemaduras y daño ocular en menos de 15 minutos de exposición directa.',
       rules: [
         'Use protector solar FPS 50+ de amplio espectro aplicado 20 minutos antes de salir y reaplique cada 2 horas o tras sudar intensamente.',
-        'Priorice sombra, sombrero de ala ancha, ropa clara de manga larga y lentes con filtro UV400 certificado entre las 10:00 y las 16:00 PYST.',
+        'Priorice sombra, sombrero de ala ancha, ropa clara de manga larga y lentes con filtro UV400 certificado entre las 10:00 y las 16:00 PYT.',
         'Recuerde que las nubes delgadas no bloquean los rayos UV: revise el índice UV horario aunque el cielo luzca parcialmente nublado.',
       ],
     },

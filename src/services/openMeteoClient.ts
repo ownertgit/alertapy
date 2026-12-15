@@ -355,15 +355,18 @@ export function parseRainViewerResponse(json: unknown): RainViewerData {
   };
 }
 
-export async function fetchRainViewerRadarStatus(): Promise<RainViewerFetchResult> {
+export async function fetchRainViewerRadarStatus(
+  fetchFn: typeof fetch = fetch,
+  retries = 3
+): Promise<RainViewerFetchResult> {
   try {
     const res = await fetchWithExponentialRetry(async () => {
-      const r = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+      const r = await fetchFn('https://api.rainviewer.com/public/weather-maps.json');
       if (!r.ok) {
         throw new HttpStatusError(r.status, `RainViewer respondió HTTP ${r.status}`);
       }
       return r;
-    }, 3, 800);
+    }, retries, 50);
     const json: unknown = await res.json();
     const data = parseRainViewerResponse(json);
     if (data.frames.length === 0) {
@@ -388,7 +391,7 @@ export async function fetchRainViewerRadarStatus(): Promise<RainViewerFetchResul
   }
 }
 
-export async function fetchRainViewerRadar(): Promise<RainViewerData | null> {
-  const result = await fetchRainViewerRadarStatus();
+export async function fetchRainViewerRadar(fetchFn: typeof fetch = fetch): Promise<RainViewerData | null> {
+  const result = await fetchRainViewerRadarStatus(fetchFn);
   return result.ok ? result.data : null;
 }

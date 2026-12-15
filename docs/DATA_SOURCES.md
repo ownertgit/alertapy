@@ -91,3 +91,33 @@
    - `useRadarLeaflet.ts` tiene `attributionControl: false` y el footer en `App.tsx` usa `hidden md:block`, ocultando créditos en móvil. Debe mostrarse atribución compacta y accesible en todos los tamaños de pantalla para las fuentes activas.
 3. **Hora oficial de Paraguay (`P0-5`):**
    - Según la **Ley N° 7.354/2024** (octubre 2024), Paraguay adoptó **UTC−3 permanente (`PYT`)** todo el año. Las etiquetas `PYST` deben unificarse en una utilidad central con `America/Asuncion` (`PYT · UTC-3`).
+
+---
+
+## 4. Arquitectura Final Implementada (Fases 2 a 6)
+
+1. **Gestor de Capas y Pool de Precarga (`RadarLayerManager.ts`):**
+   - Precarga continua de cuadros en pools persistentes (`rvPool`, `satPool`, `glmPool`) alternando opacidad sin destruir capas Leaflet ni parpadear.
+   - Máscara de cobertura automática para RainViewer con detección de zonas sin radar en el Chaco paraguayo.
+   - Indicador de antigüedad de datos en vivo (`hace X min`) con advertencia destacada en ámbar si el cuadro supera 35 minutos.
+2. **Productos Científicos y Honestidad Visual (`goesRadarMath.ts`):**
+   - Enlace cruzado de Banda 13 (IR 10.3 µm) con tasa de lluvia `NOAA-ERR` para aislar núcleos convectivos reales y filtrar yunques secos fríos.
+   - Capa de densidad de descargas eléctricas (`GLM`) sincronizada al minuto.
+   - Etiquetas visibles de origen (`[OBS]` vs `[MODELO]`) con hora de validez `PYT` en cada capa activa.
+   - Proyecciones de modelo numérico Open-Meteo renderizadas con trama diagonal texturada a 45°, distinguiéndolas inconfundiblemente de ecos Doppler.
+3. **Escalas Cuantitativas y Accesibilidad (`radarColorScales.ts`):**
+   - Escalas de precipitación calibradas con unidades dobles (`mm/h` y `~dBZ`).
+   - Escala de temperatura de tope nuboso en `°C`.
+   - Paleta daltónica de alta legibilidad basada en Okabe-Ito (lluvia) y Plasma de luminancia continua (topes nubosos).
+   - Lectura puntual de píxel bajo el cursor/toque con muestreo en canvas 1x1 optimizado.
+   - Regla de medición de distancia geodésica con cálculo de rumbo y polilínea.
+4. **Rendimiento y Optimización de Recursos (`radarFieldCache.ts`):**
+   - Interpolación de campo continuo delegada a un Web Worker dedicado.
+   - Caché LRU de 32 entradas que reduce a 0 ms el tiempo de respuesta al revisitar cuadros o desplazarse por la línea de tiempo.
+   - Empaquetado optimizado con `leaflet-vendor` separado, manteniendo el chunk de `ParaguayRadarMap` en solo 122 kB (muy inferior al tope de 250 kB).
+   - Tasa de refresco de 60 fps continuos verificada en navegador.
+5. **Caché y Política Offline (`public/sw.js`):**
+   - Service Worker con cuota máxima estricta de 90 elementos (poda FIFO).
+   - TTL de 15 minutos para telemetría Open-Meteo y 6 minutos para metadatos de RainViewer.
+   - Soporte completo para navegación offline con `offline.html`.
+

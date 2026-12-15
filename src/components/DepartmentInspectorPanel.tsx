@@ -114,7 +114,7 @@ export const DepartmentInspectorPanel: React.FC<DepartmentInspectorPanelProps> =
           <div className="rounded-lg border border-amber-500/45 bg-amber-950/25 p-3 text-xs space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-amber-200">
-                Aviso anticipado · en +{upcomingWarning.leadHours}h ({upcomingWarning.arrivalTime} PYST)
+                Aviso anticipado · en +{upcomingWarning.leadHours}h ({upcomingWarning.arrivalTime} PYT)
               </span>
               <SeverityBadge severity={upcomingWarning.severity} />
             </div>
