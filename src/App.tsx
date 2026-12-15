@@ -42,6 +42,9 @@ export function App() {
   const {
     rawWeather,
     radarData,
+    radarError,
+    radarLoading,
+    retryRadar,
     customPoint,
     loadingPoint,
     loading,
@@ -261,6 +264,9 @@ export function App() {
                       onInspectPoint={handleInspectPoint}
                       loadingPoint={loadingPoint}
                       radarData={radarData}
+                      radarError={radarError}
+                      radarLoading={radarLoading}
+                      onRetryRadar={retryRadar}
                       windThreshold={prefs.windGustThresholdKmh}
                       rainThreshold={prefs.rainThresholdMmh}
                       heatThreshold={prefs.heatThresholdC}
@@ -337,8 +343,17 @@ export function App() {
         )}
       </main>
 
-      <footer className="hidden md:block border-t border-slate-800/80 py-4 text-center text-xs text-slate-500">
-        AlertaPy · Satélite GOES-19 en vivo (NOAA/SSEC), datos Open-Meteo y radar RainViewer · En caso de cables caídos llame al 160 (ANDE) o al 911
+      <footer className="border-t border-slate-800/80 py-3 px-4 mb-16 md:mb-0 text-center text-[11px] text-slate-400">
+        AlertaPy · Satélite GOES-19 (SSEC RealEarth, UW-Madison) · Radar RainViewer ·{' '}
+        <a
+          href="https://open-meteo.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline decoration-slate-600 hover:text-slate-200"
+        >
+          Open-Meteo (CC BY 4.0)
+        </a>{' '}
+        · Mapa Esri, HERE, Garmin, © OSM · Leaflet · En caso de cables caídos llame al 160 (ANDE) o al 911
       </footer>
 
       <div

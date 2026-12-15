@@ -796,6 +796,94 @@ describe('goesRadarMath (mampara radar satelital GOES-19 NOAA-ERR + Banda 13)', 
   });
 });
 
+import { parseRainViewerResponse } from '../src/services/openMeteoClient';
+import {
+  buildUnifiedGoesTimeline,
+  computeBackoffMs,
+  computeDataAgeInfo,
+  computeFrameIntervalMs,
+  isParaguayChacoLikelyUncoveredByDoppler,
+  latLonToTilePixel,
+  MAX_RAINVIEWER_LOOP_FRAMES,
+  selectRainViewerWindow,
+} from '../src/components/radar/radarLayerState';
 
+describe('Fase 2: parseRainViewerResponse y radarLayerState', () => {
+  it('parseRainViewerResponse conserva solo past (sin nowcast/isForecast) y valida campos', () => {
+    const parsed = parseRainViewerResponse({
+      host: 'https://tilecache.rainviewer.com',
+      generated: 1797325800,
+      radar: {
+        past: [
+          { time: 1797325200, path: '/v2/radar/abc' },
+          { time: 1797325800, path: '/v2/radar/def' },
+        ],
+        nowcast: [{ time: 1797326400, path: '/v2/radar/dead' }],
+      },
+    });
+    assert.equal(parsed.frames.length, 2);
+    assert.equal(parsed.frames[1].path, '/v2/radar/def');
+    assert.equal('isForecast' in parsed.frames[0], false);
+  });
 
+  it('buildUnifiedGoesTimeline empareja 12 cuadros (2h) entre ERR, B13, B13-GRAD y GeoColor', () => {
+    const errTimes = Array.from({ length: 15 }, (_, i) => {
+      const hh = String(16 + Math.floor((i * 10) / 60)).padStart(2, '0');
+      const mm = String((i * 10) % 60).padStart(2, '0');
+      return `20261215.${hh}${mm}00`;
+    });
+    const b13 = ['20261215.170021', '20261215.182021'];
+    const grad = ['20261215.170521', '20261215.182021'];
+    const geo = ['20261215.181021'];
 
+    const frames = buildUnifiedGoesTimeline({
+      errTimes,
+      band13Times: b13,
+      band13GradTimes: grad,
+      geoColorTimes: geo,
+      maxFrames: 12,
+    });
+    assert.equal(frames.length, 12);
+    assert.equal(frames[0].errTime, '20261215.163000');
+    assert.equal(frames[11].errTime, '20261215.182000');
+    assert.equal(frames[11].band13Time, '20261215.182021');
+    assert.equal(frames[11].band13GradTime, '20261215.182021');
+    assert.equal(frames[11].geoColorTime, '20261215.181021');
+  });
+
+  it('computeBackoffMs, computeFrameIntervalMs y computeDataAgeInfo respetan límites y umbral', () => {
+    assert.equal(computeBackoffMs(0), 2000);
+    assert.equal(computeBackoffMs(2), 8000);
+    assert.equal(computeBackoffMs(10), 30000);
+
+    assert.equal(computeFrameIntervalMs(0.5), 1800);
+    assert.equal(computeFrameIntervalMs(1), 900);
+    assert.equal(computeFrameIntervalMs(2), 450);
+    assert.equal(computeFrameIntervalMs(4), 225);
+
+    const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const fresh = computeDataAgeInfo(now - 12 * 60_000, now, 35);
+    assert.equal(fresh.ageMinutes, 12);
+    assert.equal(fresh.label, 'hace 12 min');
+    assert.equal(fresh.isStale, false);
+
+    const stale = computeDataAgeInfo(now - 48 * 60_000, now, 35);
+    assert.equal(stale.ageMinutes, 48);
+    assert.equal(stale.isStale, true);
+  });
+
+  it('latLonToTilePixel, heurística Chaco y ventana móvil RainViewer funcionan correctamente', () => {
+    const asu = latLonToTilePixel(-25.2637, -57.5759, 7, 256);
+    assert.equal(asu.x, 43);
+    assert.equal(asu.y, 73);
+    assert.equal(isParaguayChacoLikelyUncoveredByDoppler(-25.2637, -57.5759), false);
+    assert.equal(isParaguayChacoLikelyUncoveredByDoppler(-20.4667, -60.5333), true);
+
+    const thirteen = Array.from({ length: 13 }, (_, i) => ({ time: 1700000000 + i * 600, path: `/v2/radar/${i}` }));
+    const windowed = selectRainViewerWindow(thirteen);
+    assert.equal(windowed.length, MAX_RAINVIEWER_LOOP_FRAMES);
+    assert.equal(windowed[0].path, `/v2/radar/${13 - MAX_RAINVIEWER_LOOP_FRAMES}`);
+    assert.equal(windowed[windowed.length - 1].path, '/v2/radar/12');
+    assert.equal(selectRainViewerWindow(thirteen.slice(0, 3)).length, 3);
+  });
+});

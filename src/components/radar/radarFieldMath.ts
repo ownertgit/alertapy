@@ -1,4 +1,4 @@
-import type { DepartmentWeather } from '../../services/weatherService';
+import type { DepartmentWeather } from '../../services/weatherTypes';
 import type { SatelliteMetricFocus } from './radarTypes';
 
 export function getNormalizedMetric(

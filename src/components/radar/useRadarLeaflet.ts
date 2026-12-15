@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import L from 'leaflet';
-import type { DepartmentWeather, RainViewerData } from '../../services/weatherService';
+import type { DepartmentWeather, RainViewerData } from '../../services/weatherTypes';
 import {
   NEIGHBOR_LABELS,
   PARAGUAY_BORDER,
@@ -8,29 +8,34 @@ import {
   RIO_PARANA,
   RIO_PARAGUAY,
 } from '../../data/paraguayGeo';
-import { createGoesRadarGridLayer } from './goesRadarGridLayer';
-import type { GoesRadarFrame } from './goesRadarMath';
+import { RadarLayerManager, type RadarLayerHealthSnapshot } from './RadarLayerManager';
 import { buildPopupHtml } from './radarMarkers';
 import {
   TRANSPARENT_TILE,
+  type PrecipitationSource,
   type SatelliteMetricFocus,
   type SatelliteProduct,
   type TimelineMode,
+  type UnifiedTimelineFrame,
 } from './radarTypes';
 
 interface UseRadarLeafletParams {
   mapContainerRef: MutableRefObject<HTMLDivElement | null>;
   satelliteProduct: SatelliteProduct;
   metricFocus: SatelliteMetricFocus;
-  satLayerTime: string | null;
+  precipSource: PrecipitationSource;
   satCacheBucket: number;
   forecastHourOffset: number;
   timelineMode: TimelineMode;
   showRadarOverlay: boolean;
-  goesFrames: GoesRadarFrame[];
+  goesFrames: UnifiedTimelineFrame[];
+  hasNoaaErr: boolean;
   goesFrameIndex: number;
   radarData: RainViewerData | null;
+  radarError: string | null;
   frameIndex: number;
+  focusLat: number;
+  focusLon: number;
   customPoint: DepartmentWeather | null;
   onInspectPointRef: MutableRefObject<(lat: number, lon: number) => void>;
   forecastHourOffsetRef: MutableRefObject<number>;
@@ -40,15 +45,19 @@ export function useRadarLeaflet({
   mapContainerRef,
   satelliteProduct,
   metricFocus,
-  satLayerTime,
+  precipSource,
   satCacheBucket,
   forecastHourOffset,
   timelineMode,
   showRadarOverlay,
   goesFrames,
+  hasNoaaErr,
   goesFrameIndex,
   radarData,
+  radarError,
   frameIndex,
+  focusLat,
+  focusLon,
   customPoint,
   onInspectPointRef,
   forecastHourOffsetRef,
@@ -56,20 +65,20 @@ export function useRadarLeaflet({
   const fieldCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const windCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const layerManagerRef = useRef<RadarLayerManager | null>(null);
   const baseLayersRef = useRef<L.LayerGroup | null>(null);
-  const satelliteLayerRef = useRef<L.LayerGroup | null>(null);
   const bordersLayerRef = useRef<L.LayerGroup | null>(null);
-  const goesRadarLayerRef = useRef<L.GridLayer | null>(null);
-  const pendingGoesRadarLayerRef = useRef<L.GridLayer | null>(null);
-  const radarLayerRef = useRef<L.TileLayer | null>(null);
-  const pendingRadarLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const customMarkerRef = useRef<L.CircleMarker | null>(null);
   const userMarkerRef = useRef<L.CircleMarker | null>(null);
   const popupRef = useRef<L.Popup | null>(null);
   const lastCustomPointIdRef = useRef<string | null>(null);
   const [isPopupOpen, setIsPopupOpen] = useState<boolean>(false);
-  const [goesRadarReady, setGoesRadarReady] = useState<boolean>(true);
+  const [layerHealth, setLayerHealth] = useState<RadarLayerHealthSnapshot>({
+    satellite: 'loading',
+    goesRadar: 'idle',
+    rainviewer: 'idle',
+  });
 
   const openSafePopup = useCallback(
     (dw: DepartmentWeather, hourOffset: number, shouldPan = true) => {
@@ -85,6 +94,7 @@ export function useRadarLeaflet({
     []
   );
 
+  // Efecto aislado de inicialización del mapa base (no se recrea al cambiar +12h ni al animar)
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
     const map = L.map(mapContainerRef.current, {
@@ -106,6 +116,7 @@ export function useRadarLeaflet({
     };
     createPane('satIrPane', '250');
     const forecastPane = createPane('forecastIrPane', '260');
+    createPane('radarMaskPane', '290');
     createPane('radarPane', '300');
     const windPane = createPane('windPane', '320');
     createPane('refPane', '350');
@@ -130,7 +141,6 @@ export function useRadarLeaflet({
       }
     ).addTo(baseLayersRef.current);
 
-    satelliteLayerRef.current = L.layerGroup().addTo(map);
     const bordersGroup = L.layerGroup().addTo(map);
     bordersLayerRef.current = bordersGroup;
 
@@ -168,6 +178,7 @@ export function useRadarLeaflet({
 
     markersLayerRef.current = L.layerGroup().addTo(map);
     popupRef.current = L.popup({ maxWidth: 280, autoPanPaddingTopLeft: [12, 12], autoPanPaddingBottomRight: [12, 16] });
+    layerManagerRef.current = new RadarLayerManager(map, setLayerHealth);
     mapRef.current = map;
     map.on('popupopen', () => setIsPopupOpen(true));
     map.on('popupclose', () => setIsPopupOpen(false));
@@ -178,16 +189,13 @@ export function useRadarLeaflet({
 
     return () => {
       observer.disconnect();
+      layerManagerRef.current?.destroy();
+      layerManagerRef.current = null;
       map.closePopup();
       map.remove();
       mapRef.current = null;
       baseLayersRef.current = null;
-      satelliteLayerRef.current = null;
       bordersLayerRef.current = null;
-      goesRadarLayerRef.current = null;
-      pendingGoesRadarLayerRef.current = null;
-      radarLayerRef.current = null;
-      pendingRadarLayerRef.current = null;
       markersLayerRef.current = null;
       popupRef.current = null;
       fieldCanvasRef.current = null;
@@ -195,225 +203,53 @@ export function useRadarLeaflet({
     };
   }, [mapContainerRef, onInspectPointRef]);
 
-  const isLiveSatellite = forecastHourOffset === 0;
+  const isLiveMode = timelineMode === 'en_vivo' && forecastHourOffset === 0;
 
+  // Efecto independiente 1: pool precargado de Satélite GOES-19 (solo alterna opacidad; oculta en +12h sin destruir)
   useEffect(() => {
-    const map = mapRef.current;
-    const satGroup = satelliteLayerRef.current;
-    if (!map || !satGroup) return;
-    satGroup.clearLayers();
-
-    const satPane = map.getPane('satIrPane');
-    if (satPane) satPane.style.mixBlendMode = satelliteProduct === 'geocolor' ? 'normal' : 'screen';
-
-    if (isLiveSatellite) {
-      const timeQuery = satLayerTime
-        ? `time=${encodeURIComponent(satLayerTime)}`
-        : `v=${satCacheBucket}`;
-      const satUrl =
-        satelliteProduct === 'infrared'
-          ? `https://realearth.ssec.wisc.edu/tiles/G19-ABI-FD-BAND13/{z}/{x}/{y}.png?${timeQuery}`
-          : satelliteProduct === 'infrared_color'
-          ? `https://realearth.ssec.wisc.edu/tiles/G19-ABI-FD-BAND13-GRAD/{z}/{x}/{y}.png?${timeQuery}`
-          : `https://realearth.ssec.wisc.edu/tiles/G19-ABI-FD-geo-color/{z}/{x}/{y}.png?${timeQuery}`;
-
-      const satLayer = L.tileLayer(satUrl, {
-        pane: 'satIrPane',
-        maxNativeZoom: 7,
-        maxZoom: 14,
-        opacity: satelliteProduct === 'geocolor' ? 0.9 : 1,
-        errorTileUrl: TRANSPARENT_TILE,
-      }).addTo(satGroup);
-
-      const container = satLayer.getContainer();
-      if (container) {
-        container.style.filter =
-          satelliteProduct === 'infrared'
-            ? 'brightness(1.16) contrast(2.35)'
-            : satelliteProduct === 'infrared_color'
-            ? 'brightness(0.78) contrast(2.15)'
-            : 'none';
-      }
-    }
-  }, [satelliteProduct, isLiveSatellite, satLayerTime, satCacheBucket]);
-
-  // Mampara de Radar Real GOES-19 (NOAA-ERR + Banda 13 píxel a píxel)
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const clearPendingGoes = () => {
-      if (pendingGoesRadarLayerRef.current) {
-        map.removeLayer(pendingGoesRadarLayerRef.current);
-        pendingGoesRadarLayerRef.current = null;
-      }
-    };
-
-    const shouldShowGoesRadar =
-      timelineMode === 'en_vivo' &&
-      forecastHourOffset === 0 &&
-      showRadarOverlay &&
-      metricFocus === 'resumen' &&
-      goesFrames.length > 0;
-
-    if (!shouldShowGoesRadar) {
-      clearPendingGoes();
-      if (goesRadarLayerRef.current) {
-        map.removeLayer(goesRadarLayerRef.current);
-        goesRadarLayerRef.current = null;
-      }
-      return;
-    }
-
-    const activeFrame = goesFrames[goesFrameIndex] ?? goesFrames[goesFrames.length - 1];
-    if (!activeFrame) return;
-
-    const handleGoesStatus = (hasData: boolean) => {
-      setGoesRadarReady(hasData);
-    };
-
-    if (!goesRadarLayerRef.current) {
-      goesRadarLayerRef.current = createGoesRadarGridLayer({
-        pane: 'radarPane',
-        opacity: 0.86,
-        errTime: activeFrame.errTime,
-        band13Time: activeFrame.band13Time,
-        onStatus: handleGoesStatus,
-      }).addTo(map);
-      return;
-    }
-
-    clearPendingGoes();
-    let cancelled = false;
-    const nextLayer = createGoesRadarGridLayer({
-      pane: 'radarPane',
-      opacity: 0,
-      errTime: activeFrame.errTime,
-      band13Time: activeFrame.band13Time,
-      onStatus: handleGoesStatus,
+    layerManagerRef.current?.syncSatellitePool({
+      product: satelliteProduct,
+      frames: goesFrames,
+      activeIndex: goesFrameIndex,
+      cacheBucket: satCacheBucket,
+      visible: isLiveMode,
     });
-    pendingGoesRadarLayerRef.current = nextLayer;
+  }, [satelliteProduct, goesFrames, goesFrameIndex, satCacheBucket, isLiveMode]);
 
-    const commitSwap = () => {
-      if (cancelled || pendingGoesRadarLayerRef.current !== nextLayer) return;
-      nextLayer.setOpacity(0.86);
-      if (goesRadarLayerRef.current && goesRadarLayerRef.current !== nextLayer) {
-        map.removeLayer(goesRadarLayerRef.current);
-      }
-      goesRadarLayerRef.current = nextLayer;
-      pendingGoesRadarLayerRef.current = null;
-    };
+  // Efecto independiente 2: pool precargado de precipitación satelital GOES-19 NOAA-ERR + Banda 13
+  const showGoesRadar =
+    isLiveMode &&
+    showRadarOverlay &&
+    metricFocus === 'resumen' &&
+    precipSource === 'goes19' &&
+    hasNoaaErr &&
+    goesFrames.length > 0;
 
-    nextLayer.once('load', commitSwap);
-    const fallbackTimer = window.setTimeout(commitSwap, 1300);
-    nextLayer.addTo(map);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(fallbackTimer);
-      nextLayer.off('load', commitSwap);
-      if (pendingGoesRadarLayerRef.current === nextLayer) {
-        map.removeLayer(nextLayer);
-        pendingGoesRadarLayerRef.current = null;
-      }
-    };
-  }, [
-    goesFrames,
-    goesFrameIndex,
-    showRadarOverlay,
-    timelineMode,
-    forecastHourOffset,
-    metricFocus,
-  ]);
-
-  // Fallback Doppler RainViewer solo si la mampara GOES-19 no tiene frames disponibles
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const clearPending = () => {
-      if (pendingRadarLayerRef.current) {
-        map.removeLayer(pendingRadarLayerRef.current);
-        pendingRadarLayerRef.current = null;
-      }
-    };
-
-    const usingGoesScreen = goesFrames.length > 0 && goesRadarReady;
-    const shouldShow =
-      !usingGoesScreen &&
-      timelineMode === 'en_vivo' &&
-      forecastHourOffset === 0 &&
-      showRadarOverlay &&
-      radarData &&
-      radarData.frames.length > 0;
-
-    if (!shouldShow) {
-      clearPending();
-      if (radarLayerRef.current) {
-        map.removeLayer(radarLayerRef.current);
-        radarLayerRef.current = null;
-      }
-      return;
-    }
-
-    const frame = radarData.frames[frameIndex] ?? radarData.frames[radarData.frames.length - 1];
-    if (!frame) return;
-
-    const url = `${radarData.host}${frame.path}/256/{z}/{x}/{y}/6/1_1.png`;
-    if (!radarLayerRef.current) {
-      radarLayerRef.current = L.tileLayer(url, {
-        pane: 'radarPane',
-        opacity: 0.68,
-        maxNativeZoom: 7,
-        maxZoom: 14,
-        errorTileUrl: TRANSPARENT_TILE,
-      }).addTo(map);
-      return;
-    }
-
-    clearPending();
-    let cancelled = false;
-    const nextLayer = L.tileLayer(url, {
-      pane: 'radarPane',
-      opacity: 0,
-      maxNativeZoom: 7,
-      maxZoom: 14,
-      errorTileUrl: TRANSPARENT_TILE,
+    layerManagerRef.current?.syncGoesRadarPool({
+      frames: goesFrames,
+      activeIndex: goesFrameIndex,
+      visible: showGoesRadar,
     });
-    pendingRadarLayerRef.current = nextLayer;
+  }, [goesFrames, goesFrameIndex, showGoesRadar]);
 
-    const commitSwap = () => {
-      if (cancelled || pendingRadarLayerRef.current !== nextLayer) return;
-      nextLayer.setOpacity(0.68);
-      if (radarLayerRef.current && radarLayerRef.current !== nextLayer) {
-        map.removeLayer(radarLayerRef.current);
-      }
-      radarLayerRef.current = nextLayer;
-      pendingRadarLayerRef.current = null;
-    };
+  // Efecto independiente 3: pool precargado de RainViewer Doppler (esquema 2 Universal Blue + máscara cobertura)
+  const showRainViewer =
+    isLiveMode &&
+    showRadarOverlay &&
+    metricFocus === 'resumen' &&
+    (precipSource === 'rainviewer' || (!hasNoaaErr && goesFrames.length === 0));
 
-    nextLayer.once('load', commitSwap);
-    const fallbackTimer = window.setTimeout(commitSwap, 850);
-    nextLayer.addTo(map);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(fallbackTimer);
-      nextLayer.off('load', commitSwap);
-      if (pendingRadarLayerRef.current === nextLayer) {
-        map.removeLayer(nextLayer);
-        pendingRadarLayerRef.current = null;
-      }
-    };
-  }, [
-    goesFrames.length,
-    goesRadarReady,
-    radarData,
-    frameIndex,
-    showRadarOverlay,
-    timelineMode,
-    forecastHourOffset,
-  ]);
+  useEffect(() => {
+    layerManagerRef.current?.syncRainViewerPool({
+      radarData,
+      activeIndex: frameIndex,
+      visible: showRainViewer,
+      focusLat,
+      focusLon,
+      fetchError: radarError,
+    });
+  }, [radarData, frameIndex, showRainViewer, focusLat, focusLon, radarError]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -444,6 +280,12 @@ export function useRadarLeaflet({
     }
   }, [customPoint, forecastHourOffset, openSafePopup, forecastHourOffsetRef]);
 
+  const retryLayers = useCallback((target: 'all' | 'satellite' | 'goesRadar' | 'rainviewer' = 'all') => {
+    layerManagerRef.current?.retry(target);
+  }, []);
+
+  const goesRadarReady = layerHealth.goesRadar !== 'error';
+
   return {
     mapRef,
     fieldCanvasRef,
@@ -452,6 +294,8 @@ export function useRadarLeaflet({
     userMarkerRef,
     isPopupOpen,
     openSafePopup,
+    layerHealth,
     goesRadarReady,
+    retryLayers,
   };
 }

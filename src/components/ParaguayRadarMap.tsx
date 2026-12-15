@@ -6,11 +6,14 @@ import { renderDepartmentMarkers } from './radar/radarMarkers';
 import { computeHumanSummary, getPrimaryStormCenters } from './radar/radarSummaryHelpers';
 import { RadarMapOverlay, RadarSummaryFooter } from './radar/RadarLegendAndSummary';
 import { RadarToolbar } from './radar/RadarToolbar';
+import { PLAYBACK_SPEEDS, selectRainViewerWindow } from './radar/radarLayerState';
 import { useRadarLeaflet } from './radar/useRadarLeaflet';
 import { useRadarTimestamps } from './radar/useRadarTimestamps';
 import { useWindCanvas } from './radar/useWindCanvas';
 import type {
   ParaguayRadarMapProps,
+  PlaybackSpeed,
+  PrecipitationSource,
   SatelliteMetricFocus,
   SatelliteProduct,
   TimelineMode,
@@ -26,6 +29,9 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
   onInspectPoint,
   loadingPoint,
   radarData,
+  radarError = null,
+  radarLoading = false,
+  onRetryRadar,
   windThreshold,
   rainThreshold,
   heatThreshold,
@@ -39,10 +45,12 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
 
   const [satelliteProduct, setSatelliteProduct] = useState<SatelliteProduct>('infrared');
   const [metricFocus, setMetricFocus] = useState<SatelliteMetricFocus>('resumen');
+  const [precipSource, setPrecipSource] = useState<PrecipitationSource>('goes19');
   const [showRadarOverlay, setShowRadarOverlay] = useState<boolean>(true);
   const [showWindOverlay, setShowWindOverlay] = useState<boolean>(false);
   const [timelineMode, setTimelineMode] = useState<TimelineMode>('en_vivo');
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   const [isFuturePlaying, setIsFuturePlaying] = useState<boolean>(false);
   const [locating, setLocating] = useState<boolean>(false);
   const [locationMsg, setLocationMsg] = useState<string | null>(null);
@@ -99,24 +107,51 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  const primaryStormCenters = useMemo(() => getPrimaryStormCenters(departments), [departments]);
+  const selectedDeptObj = useMemo(() => {
+    if (customPoint) return customPoint;
+    return departments.find((d) => d.department.id === selectedDeptId) ?? departments[0] ?? null;
+  }, [customPoint, departments, selectedDeptId]);
+
+  const focusLat = selectedDeptObj?.department.lat ?? -23.5;
+  const focusLon = selectedDeptObj?.department.lon ?? -57.7;
+
+  const effectiveRadarData = useMemo(
+    () =>
+      radarData
+        ? {
+            ...radarData,
+            frames: selectRainViewerWindow(radarData.frames),
+          }
+        : null,
+    [radarData]
+  );
+
   const {
     satTimestampLabel,
-    satLayerTime,
     satCacheBucket,
     goesFrames,
+    hasNoaaErr,
     goesFrameIndex,
     setGoesFrameIndex,
     frameIndex,
     setFrameIndex,
+    latestFrameAge,
+    jumpToLatestFrame,
+    realEarthLoading,
+    realEarthError,
+    retryRealEarth,
   } = useRadarTimestamps({
     satelliteProduct,
     metricFocus,
+    precipSource,
     forecastHourOffset,
     timelineMode: effectiveTimelineMode,
     showRadarOverlay,
     isPlaying,
+    playbackSpeed,
     isFuturePlaying,
-    radarData,
+    radarData: effectiveRadarData,
     onForecastHourChange,
   });
 
@@ -128,37 +163,43 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
     userMarkerRef,
     isPopupOpen,
     openSafePopup,
+    layerHealth,
     goesRadarReady,
+    retryLayers,
   } = useRadarLeaflet({
     mapContainerRef,
     satelliteProduct,
     metricFocus,
-    satLayerTime,
+    precipSource,
     satCacheBucket,
     forecastHourOffset,
     timelineMode: effectiveTimelineMode,
     showRadarOverlay,
     goesFrames,
+    hasNoaaErr,
     goesFrameIndex,
-    radarData,
+    radarData: effectiveRadarData,
+    radarError,
     frameIndex,
+    focusLat,
+    focusLon,
     customPoint,
     onInspectPointRef,
     forecastHourOffsetRef,
   });
 
-  const goesRadarActive = goesFrames.length > 0 && goesRadarReady;
+  const goesRadarActive = hasNoaaErr && goesFrames.length > 0 && goesRadarReady;
+  const usingRainViewerActive =
+    (precipSource === 'rainviewer' || !goesRadarActive) &&
+    Boolean(effectiveRadarData && effectiveRadarData.frames.length > 0);
 
   useEffect(() => {
     suppressLiveRainWashRef.current =
-      forecastHourOffset === 0 && metricFocus === 'resumen' && showRadarOverlay && goesRadarActive;
-  }, [forecastHourOffset, metricFocus, showRadarOverlay, goesRadarActive]);
-
-  const primaryStormCenters = useMemo(() => getPrimaryStormCenters(departments), [departments]);
-  const selectedDeptObj = useMemo(() => {
-    if (customPoint) return customPoint;
-    return departments.find((d) => d.department.id === selectedDeptId) ?? departments[0] ?? null;
-  }, [customPoint, departments, selectedDeptId]);
+      forecastHourOffset === 0 &&
+      metricFocus === 'resumen' &&
+      showRadarOverlay &&
+      (goesRadarActive || usingRainViewerActive);
+  }, [forecastHourOffset, metricFocus, showRadarOverlay, goesRadarActive, usingRainViewerActive]);
 
   const humanSummary = useMemo(
     () => computeHumanSummary(departments, primaryStormCenters),
@@ -238,6 +279,7 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
     metricFocus,
     showRadarOverlay,
     goesRadarActive,
+    usingRainViewerActive,
     windThreshold,
     rainThreshold,
     heatThreshold,
@@ -294,18 +336,32 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
   };
 
   const activeGoesFrame = goesFrames[goesFrameIndex];
-  const currentFrame = radarData?.frames[frameIndex];
-  const frameTimeLabel =
-    goesRadarActive && activeGoesFrame
-      ? activeGoesFrame.label
-      : currentFrame
+  const currentFrame = effectiveRadarData?.frames[frameIndex];
+  const usingRainViewerTimeline =
+    precipSource === 'rainviewer' || (!hasNoaaErr && Boolean(effectiveRadarData?.frames.length));
+  const frameTimeLabel = usingRainViewerTimeline
+    ? currentFrame
       ? new Date(currentFrame.time * 1000).toLocaleTimeString('es-PY', {
           hour: '2-digit',
           minute: '2-digit',
           timeZone: 'America/Asuncion',
         })
-      : '--:--';
+      : '--:--'
+    : activeGoesFrame?.label ?? '--:--';
   const futureHourLabel = departments[0]?.hourly[forecastHourOffset]?.time ?? `+${forecastHourOffset}h`;
+
+  const cyclePlaybackSpeed = () => {
+    setPlaybackSpeed((curr) => {
+      const idx = PLAYBACK_SPEEDS.indexOf(curr);
+      return PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.length];
+    });
+  };
+
+  const handleRetryAllSources = () => {
+    retryRealEarth();
+    onRetryRadar?.();
+    retryLayers('all');
+  };
 
   return (
     <div className="flex flex-col w-full min-w-0 rounded-xl border border-slate-800 bg-[#0B111C] overflow-hidden">
@@ -353,9 +409,11 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
           satelliteProduct={satelliteProduct}
           satTimestampLabel={satTimestampLabel}
           showRadarOverlay={showRadarOverlay}
+          precipSource={precipSource}
           goesRadarActive={goesRadarActive}
           goesFrameTimeLabel={activeGoesFrame?.label ?? null}
-          radarHasFrames={Boolean(radarData && radarData.frames.length > 0)}
+          radarHasFrames={Boolean(effectiveRadarData && effectiveRadarData.frames.length > 0)}
+          layerHealth={layerHealth}
           metricFocus={metricFocus}
           loadingPoint={loadingPoint}
           locationMsg={locationMsg}
@@ -382,15 +440,16 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
           if (forecastHourOffset === 0) onForecastHourChange(1);
         }}
         showRadarOverlay={showRadarOverlay}
+        precipSource={precipSource}
+        onSelectPrecipSource={setPrecipSource}
         metricFocus={metricFocus}
         isPlaying={isPlaying}
-        onToggleRadarPlay={() => {
-          if (!showRadarOverlay) {
-            setShowRadarOverlay(true);
-            setIsPlaying(true);
-          } else {
-            setIsPlaying((p) => !p);
-          }
+        onToggleRadarPlay={() => setIsPlaying((p) => !p)}
+        playbackSpeed={playbackSpeed}
+        onCyclePlaybackSpeed={cyclePlaybackSpeed}
+        onJumpToLatestFrame={() => {
+          setIsPlaying(false);
+          jumpToLatestFrame();
         }}
         isFuturePlaying={isFuturePlaying}
         onToggleFuturePlay={() => setIsFuturePlaying((p) => !p)}
@@ -399,17 +458,24 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
           setIsFuturePlaying(false);
           onForecastHourChange(h);
         }}
-        goesFrameCount={goesRadarActive ? goesFrames.length : 0}
+        goesFrameCount={goesFrames.length}
         goesFrameIndex={goesFrameIndex}
-        radarData={radarData}
+        radarData={effectiveRadarData}
+        radarError={radarError}
+        radarLoading={radarLoading}
+        realEarthError={realEarthError}
+        realEarthLoading={realEarthLoading}
+        layerHealth={layerHealth}
+        onRetryAllSources={handleRetryAllSources}
         frameIndex={frameIndex}
         frameTimeLabel={frameTimeLabel}
+        latestFrameAge={latestFrameAge}
         onScrubRadarFrame={(idx) => {
           setIsPlaying(false);
-          if (goesRadarActive && metricFocus === 'resumen') {
-            setGoesFrameIndex(idx);
-          } else {
+          if (usingRainViewerTimeline) {
             setFrameIndex(idx);
+          } else {
+            setGoesFrameIndex(idx);
           }
         }}
         satelliteProduct={satelliteProduct}

@@ -2,6 +2,7 @@ import { PARAGUAY_DEPARTMENTS, type ParaguayDepartment } from '../data/paraguayR
 import type {
   DepartmentWeather,
   RainViewerData,
+  RainViewerFetchResult,
   UserAlertPreferences,
 } from './weatherTypes';
 import { evaluateDepartmentHazards } from './hazardEvaluator';
@@ -103,49 +104,6 @@ export async function fetchWithExponentialRetry<T>(
 
 let inFlightParaguayWeather: Promise<DepartmentWeather[]> | null = null;
 
-export function generateFallbackParaguayWeather(prefs: UserAlertPreferences): DepartmentWeather[] {
-  const nowStr = new Date().toISOString();
-  return PARAGUAY_DEPARTMENTS.map((dept, idx) => {
-    const isStormy = idx % 3 === 0;
-    const temp = 26 + (idx % 5);
-    const raw = {
-      department: dept,
-      timestamp: nowStr,
-      modelRunTime: 'Respaldo automático (Modo Sin Conexión / Límite API)',
-      temperature: temp,
-      apparentTemperature: temp + 5,
-      relativeHumidity: 88,
-      dewPoint: 21,
-      precipitation: isStormy ? 6.5 : 0.5,
-      rain: isStormy ? 6.5 : 0.5,
-      weatherCode: isStormy ? 95 : 3,
-      weatherLabel: isStormy ? 'Tormenta eléctrica de respaldo' : 'Nublado',
-      cloudCover: 95,
-      cloudCoverLow: 90,
-      cloudCoverMid: 90,
-      cloudCoverHigh: 85,
-      surfacePressure: 1006,
-      pressureMsl: 1008,
-      pressureTrend3h: -0.5,
-      windSpeed: 14,
-      windGusts: isStormy ? 52 : 25,
-      windDirection: 160,
-      cape: isStormy ? 1800 : 800,
-      uvIndex: 4,
-      visibilityKm: 6.0,
-      usAqi: null,
-      pm25: null,
-      pm10: null,
-      airQualityAvailable: false,
-      rain6hAccumulated: 2,
-      hourly: [],
-      daily: [],
-      isCustomPoint: false,
-    };
-    return evaluateDepartmentHazards(raw, prefs);
-  });
-}
-
 export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Promise<DepartmentWeather[]> {
   if (inFlightParaguayWeather) {
     return inFlightParaguayWeather;
@@ -154,7 +112,11 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
   const run = async (): Promise<DepartmentWeather[]> => {
     const cooldownMs = getOpenMeteoCooldownMs();
     if (cooldownMs > 0) {
-      return generateFallbackParaguayWeather(prefs);
+      throw new HttpStatusError(
+        429,
+        `Límite temporal de Open-Meteo (429). Reintento en ${Math.ceil(cooldownMs / 1000)} s.`,
+        cooldownMs
+      );
     }
 
     const lats = PARAGUAY_DEPARTMENTS.map((d) => d.lat.toFixed(4)).join(',');
@@ -177,59 +139,55 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
       }
     };
 
-    try {
-      const [forecastRes, iconList, gfsList] = await Promise.all([
-        fetchWithExponentialRetry(
-          async () => {
-            const res = await fetch(forecastUrl);
-            if (!res.ok) {
-              if (res.status === 429) {
-                const retryAfterMs = parseRetryAfterMs(res);
-                setOpenMeteoCooldown(retryAfterMs);
-                throw new HttpStatusError(429, `Error al consultar Open-Meteo (429)`, retryAfterMs);
-              }
-              throw new HttpStatusError(res.status, `Error al consultar Open-Meteo (${res.status})`);
+    const [forecastRes, iconList, gfsList] = await Promise.all([
+      fetchWithExponentialRetry(
+        async () => {
+          const res = await fetch(forecastUrl);
+          if (!res.ok) {
+            if (res.status === 429) {
+              const retryAfterMs = parseRetryAfterMs(res);
+              setOpenMeteoCooldown(retryAfterMs);
+              throw new HttpStatusError(429, `Límite temporal Open-Meteo (HTTP 429)`, retryAfterMs);
             }
-            return res;
-          },
-          3,
-          800
-        ),
-        fetchEnsembleSafe(iconUrl),
-        fetchEnsembleSafe(gfsUrl),
-      ]);
-
-      const data: unknown = await forecastRes.json();
-      const list = validateOpenMeteoResponse(data, PARAGUAY_DEPARTMENTS.length);
-
-      let aqList = (await readAirQualityCache()) ?? [];
-      if (aqList.length === 0) {
-        try {
-          const aqRes = await fetch(aqUrl);
-          if (aqRes.ok) {
-            const aqData = await aqRes.json();
-            const parsedAq = Array.isArray(aqData) ? aqData : [aqData];
-            if (parsedAq.length === PARAGUAY_DEPARTMENTS.length) {
-              aqList = parsedAq;
-              await writeAirQualityCache(parsedAq);
-            }
+            throw new HttpStatusError(res.status, `Error al consultar Open-Meteo (HTTP ${res.status})`);
           }
-        } catch {
-          aqList = [];
-        }
-      }
+          return res;
+        },
+        3,
+        800
+      ),
+      fetchEnsembleSafe(iconUrl),
+      fetchEnsembleSafe(gfsUrl),
+    ]);
 
-      return PARAGUAY_DEPARTMENTS.map((dept, index) => {
-        const item = list[index];
-        const aqItem = aqList[index];
-        const secondary: Record<string, unknown>[] = [];
-        if (iconList?.[index]) secondary.push(iconList[index]);
-        if (gfsList?.[index]) secondary.push(gfsList[index]);
-        return parseOpenMeteoItem(item, aqItem, dept, prefs, false, secondary);
-      });
-    } catch {
-      return generateFallbackParaguayWeather(prefs);
+    const data: unknown = await forecastRes.json();
+    const list = validateOpenMeteoResponse(data, PARAGUAY_DEPARTMENTS.length);
+
+    let aqList = (await readAirQualityCache()) ?? [];
+    if (aqList.length === 0) {
+      try {
+        const aqRes = await fetch(aqUrl);
+        if (aqRes.ok) {
+          const aqData = await aqRes.json();
+          const parsedAq = Array.isArray(aqData) ? aqData : [aqData];
+          if (parsedAq.length === PARAGUAY_DEPARTMENTS.length) {
+            aqList = parsedAq;
+            await writeAirQualityCache(parsedAq);
+          }
+        }
+      } catch {
+        aqList = [];
+      }
     }
+
+    return PARAGUAY_DEPARTMENTS.map((dept, index) => {
+      const item = list[index];
+      const aqItem = aqList[index];
+      const secondary: Record<string, unknown>[] = [];
+      if (iconList?.[index]) secondary.push(iconList[index]);
+      if (gfsList?.[index]) secondary.push(gfsList[index]);
+      return parseOpenMeteoItem(item, aqItem, dept, prefs, false, secondary);
+    });
   };
 
   inFlightParaguayWeather = run().finally(() => {
@@ -366,31 +324,71 @@ export function projectDepartmentWeatherAtHour(
   );
 }
 
-export async function fetchRainViewerRadar(): Promise<RainViewerData | null> {
+export function parseRainViewerResponse(json: unknown): RainViewerData {
+  if (!json || typeof json !== 'object') {
+    throw new Error('Respuesta de RainViewer inválida');
+  }
+  const obj = json as {
+    host?: unknown;
+    generated?: unknown;
+    radar?: { past?: unknown };
+  };
+  const pastRaw = Array.isArray(obj.radar?.past) ? obj.radar.past : [];
+  const frames = pastRaw
+    .filter(
+      (f): f is { time: number; path: string } =>
+        Boolean(f) &&
+        typeof f === 'object' &&
+        typeof (f as { time?: unknown }).time === 'number' &&
+        typeof (f as { path?: unknown }).path === 'string' &&
+        (f as { path: string }).path.length > 0
+    )
+    .map((f) => ({
+      time: f.time,
+      path: f.path,
+    }));
+
+  return {
+    host: typeof obj.host === 'string' && obj.host.length > 0 ? obj.host : 'https://tilecache.rainviewer.com',
+    generated: typeof obj.generated === 'number' ? obj.generated : undefined,
+    frames,
+  };
+}
+
+export async function fetchRainViewerRadarStatus(): Promise<RainViewerFetchResult> {
   try {
     const res = await fetchWithExponentialRetry(async () => {
       const r = await fetch('https://api.rainviewer.com/public/weather-maps.json');
       if (!r.ok) {
-        throw new Error(`RainViewer HTTP ${r.status}`);
+        throw new HttpStatusError(r.status, `RainViewer respondió HTTP ${r.status}`);
       }
       return r;
     }, 3, 800);
-    const json = await res.json();
-    const past = (json.radar?.past ?? []).map((f: { time: number; path: string }) => ({
-      time: f.time,
-      path: f.path,
-      isForecast: false,
-    }));
-    const nowcast = (json.radar?.nowcast ?? []).map((f: { time: number; path: string }) => ({
-      time: f.time,
-      path: f.path,
-      isForecast: true,
-    }));
+    const json: unknown = await res.json();
+    const data = parseRainViewerResponse(json);
+    if (data.frames.length === 0) {
+      return { ok: false, error: 'RainViewer sin cuadros de radar disponibles en este momento.' };
+    }
+    return { ok: true, data, fetchedAt: Date.now() };
+  } catch (err) {
+    if (err instanceof HttpStatusError) {
+      return {
+        ok: false,
+        status: err.status,
+        error:
+          err.status === 429
+            ? 'Límite temporal de RainViewer (HTTP 429).'
+            : `No se pudo cargar RainViewer (HTTP ${err.status}).`,
+      };
+    }
     return {
-      host: json.host || 'https://tilecache.rainviewer.com',
-      frames: [...past, ...nowcast],
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error de red al consultar RainViewer.',
     };
-  } catch {
-    return null;
   }
+}
+
+export async function fetchRainViewerRadar(): Promise<RainViewerData | null> {
+  const result = await fetchRainViewerRadarStatus();
+  return result.ok ? result.data : null;
 }

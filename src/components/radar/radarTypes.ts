@@ -1,4 +1,4 @@
-import type { DepartmentWeather, RainViewerData } from '../../services/weatherService';
+import type { DepartmentWeather, RainViewerData } from '../../services/weatherTypes';
 
 export type SatelliteProduct = 'infrared' | 'infrared_color' | 'geocolor';
 
@@ -12,6 +12,13 @@ export type SatelliteMetricFocus =
 
 export type TimelineMode = 'en_vivo' | 'futuro_12h';
 
+export type {
+  LayerHealthStatus,
+  PlaybackSpeed,
+  PrecipitationSource,
+  UnifiedTimelineFrame,
+} from './radarLayerState';
+
 export interface ParaguayRadarMapProps {
   departments: DepartmentWeather[];
   selectedDeptId: string;
@@ -20,6 +27,9 @@ export interface ParaguayRadarMapProps {
   onInspectPoint: (lat: number, lon: number) => void;
   loadingPoint: boolean;
   radarData: RainViewerData | null;
+  radarError?: string | null;
+  radarLoading?: boolean;
+  onRetryRadar?: () => void;
   windThreshold: number;
   rainThreshold: number;
   heatThreshold: number;

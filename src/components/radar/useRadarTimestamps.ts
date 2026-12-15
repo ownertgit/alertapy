@@ -1,19 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { RainViewerData } from '../../services/weatherService';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { RainViewerData } from '../../services/weatherTypes';
+import { formatRealEarthTimePYST } from './goesRadarMath';
 import {
-  buildGoesRadarTimeline,
-  formatRealEarthTimePYST,
-  type GoesRadarFrame,
-} from './goesRadarMath';
+  buildUnifiedGoesTimeline,
+  computeBackoffMs,
+  computeDataAgeInfo,
+  computeFrameIntervalMs,
+  type DataAgeInfo,
+  type PlaybackSpeed,
+  type PrecipitationSource,
+  type UnifiedTimelineFrame,
+} from './radarLayerState';
 import type { SatelliteMetricFocus, SatelliteProduct, TimelineMode } from './radarTypes';
 
 export function useRadarTimestamps(params: {
   satelliteProduct: SatelliteProduct;
   metricFocus: SatelliteMetricFocus;
+  precipSource: PrecipitationSource;
   forecastHourOffset: number;
   timelineMode: TimelineMode;
   showRadarOverlay: boolean;
   isPlaying: boolean;
+  playbackSpeed: PlaybackSpeed;
   isFuturePlaying: boolean;
   radarData: RainViewerData | null;
   onForecastHourChange: (offset: number) => void;
@@ -21,10 +29,12 @@ export function useRadarTimestamps(params: {
   const {
     satelliteProduct,
     metricFocus,
+    precipSource,
     forecastHourOffset,
     timelineMode,
     showRadarOverlay,
     isPlaying,
+    playbackSpeed,
     isFuturePlaying,
     radarData,
     onForecastHourChange,
@@ -32,37 +42,37 @@ export function useRadarTimestamps(params: {
 
   const [satTimesMap, setSatTimesMap] = useState<Record<string, string[]>>({});
   const [satCacheBucket, setSatCacheBucket] = useState<number>(() => Math.floor(Date.now() / 300000));
+  const [realEarthLoading, setRealEarthLoading] = useState<boolean>(true);
+  const [realEarthError, setRealEarthError] = useState<string | null>(null);
+  const [fetchTrigger, setFetchTrigger] = useState<number>(0);
+  const retryAttemptRef = useRef<number>(0);
+  const backoffTimerRef = useRef<number | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
   const [frameSelection, setFrameSelection] = useState<{
     source: RainViewerData | null;
     index: number;
   }>({ source: null, index: 0 });
   const [goesFrameSelection, setGoesFrameSelection] = useState<{
-    source: GoesRadarFrame[];
+    source: UnifiedTimelineFrame[];
     index: number;
   }>({ source: [], index: 0 });
 
-  const goesFrames = useMemo<GoesRadarFrame[]>(() => {
+  const goesFrames = useMemo<UnifiedTimelineFrame[]>(() => {
     const errTimes = satTimesMap['NOAA-ERR'] ?? [];
     const b13Times = satTimesMap['G19-ABI-FD-BAND13'] ?? [];
-    return buildGoesRadarTimeline(errTimes, b13Times, 7);
+    const gradTimes = satTimesMap['G19-ABI-FD-BAND13-GRAD'] ?? [];
+    const geoTimes = satTimesMap['G19-ABI-FD-geo-color'] ?? [];
+    return buildUnifiedGoesTimeline({
+      errTimes: errTimes.length > 0 ? errTimes : b13Times,
+      band13Times: b13Times,
+      band13GradTimes: gradTimes,
+      geoColorTimes: geoTimes,
+      maxFrames: 12,
+    });
   }, [satTimesMap]);
 
-  const satLayerTime = useMemo(() => {
-    const prod =
-      satelliteProduct === 'infrared'
-        ? 'G19-ABI-FD-BAND13'
-        : satelliteProduct === 'infrared_color'
-        ? 'G19-ABI-FD-BAND13-GRAD'
-        : 'G19-ABI-FD-geo-color';
-    const arr = satTimesMap[prod];
-    if (!Array.isArray(arr) || arr.length === 0) return null;
-    return String(arr[arr.length - 1]);
-  }, [satTimesMap, satelliteProduct]);
-
-  const satTimestampLabel = useMemo(() => {
-    if (!satLayerTime) return null;
-    return formatRealEarthTimePYST(satLayerTime);
-  }, [satLayerTime]);
+  const hasNoaaErr = (satTimesMap['NOAA-ERR']?.length ?? 0) > 0;
 
   const defaultGoesFrameIndex = Math.max(0, goesFrames.length - 1);
   const goesFrameIndex =
@@ -83,11 +93,13 @@ export function useRadarTimestamps(params: {
 
   const defaultFrameIndex = useMemo(() => {
     if (!radarData || radarData.frames.length === 0) return 0;
-    return radarData.frames.reduce((acc, f, idx) => (!f.isForecast ? idx : acc), 0);
+    return radarData.frames.length - 1;
   }, [radarData]);
 
   const frameIndex =
-    frameSelection.source === radarData ? frameSelection.index : defaultFrameIndex;
+    frameSelection.source === radarData
+      ? Math.min(Math.max(0, frameSelection.index), Math.max(0, (radarData?.frames.length ?? 1) - 1))
+      : defaultFrameIndex;
 
   const setFrameIndex = useCallback(
     (updater: number | ((prev: number) => number)) => {
@@ -100,16 +112,83 @@ export function useRadarTimestamps(params: {
     [radarData, defaultFrameIndex]
   );
 
+  const satLayerTime = useMemo(() => {
+    if (goesFrames.length > 0) {
+      const f = goesFrames[goesFrameIndex] ?? goesFrames[goesFrames.length - 1];
+      if (f) {
+        return satelliteProduct === 'infrared'
+          ? f.band13Time
+          : satelliteProduct === 'infrared_color'
+          ? f.band13GradTime
+          : f.geoColorTime;
+      }
+    }
+    const prod =
+      satelliteProduct === 'infrared'
+        ? 'G19-ABI-FD-BAND13'
+        : satelliteProduct === 'infrared_color'
+        ? 'G19-ABI-FD-BAND13-GRAD'
+        : 'G19-ABI-FD-geo-color';
+    const arr = satTimesMap[prod];
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    return String(arr[arr.length - 1]);
+  }, [goesFrames, goesFrameIndex, satTimesMap, satelliteProduct]);
+
+  const satTimestampLabel = useMemo(() => {
+    if (!satLayerTime) return null;
+    return formatRealEarthTimePYST(satLayerTime);
+  }, [satLayerTime]);
+
+  const latestEpochMs = useMemo(() => {
+    if (precipSource === 'rainviewer' && radarData && radarData.frames.length > 0) {
+      return radarData.frames[radarData.frames.length - 1].time * 1000;
+    }
+    if (goesFrames.length > 0) {
+      return goesFrames[goesFrames.length - 1].epochMs;
+    }
+    return null;
+  }, [precipSource, radarData, goesFrames]);
+
+  const latestFrameAge: DataAgeInfo = useMemo(
+    () => computeDataAgeInfo(latestEpochMs, nowTick),
+    [latestEpochMs, nowTick]
+  );
+
+  const jumpToLatestFrame = useCallback(() => {
+    if (goesFrames.length > 0) {
+      setGoesFrameIndex(goesFrames.length - 1);
+    }
+    if (radarData && radarData.frames.length > 0) {
+      setFrameIndex(radarData.frames.length - 1);
+    }
+  }, [goesFrames.length, radarData, setGoesFrameIndex, setFrameIndex]);
+
+  const retryRealEarth = useCallback(() => {
+    if (backoffTimerRef.current !== null) {
+      window.clearTimeout(backoffTimerRef.current);
+      backoffTimerRef.current = null;
+    }
+    retryAttemptRef.current = 0;
+    setRealEarthError(null);
+    setRealEarthLoading(true);
+    setFetchTrigger((c) => c + 1);
+  }, []);
+
   useEffect(() => {
     const syncBucket = () => {
       if (!document.hidden) {
         setSatCacheBucket(Math.floor(Date.now() / 300000));
+        setNowTick(Date.now());
       }
     };
-    const id = window.setInterval(syncBucket, 300000);
+    const bucketId = window.setInterval(syncBucket, 300000);
+    const ageId = window.setInterval(() => {
+      if (!document.hidden) setNowTick(Date.now());
+    }, 30000);
     document.addEventListener('visibilitychange', syncBucket);
     return () => {
-      clearInterval(id);
+      clearInterval(bucketId);
+      clearInterval(ageId);
       document.removeEventListener('visibilitychange', syncBucket);
     };
   }, []);
@@ -119,7 +198,10 @@ export function useRadarTimestamps(params: {
     const products =
       'NOAA-ERR,G19-ABI-FD-BAND13,G19-ABI-FD-BAND13-GRAD,G19-ABI-FD-geo-color';
     fetch(`https://realearth.ssec.wisc.edu/api/times?products=${products}&v=${satCacheBucket}`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`RealEarth HTTP ${r.status}`);
+        return r.json();
+      })
       .then((json) => {
         if (cancelled || !json || typeof json !== 'object') return;
         const nextMap: Record<string, string[]> = {};
@@ -128,42 +210,76 @@ export function useRadarTimestamps(params: {
             nextMap[key] = json[key].map((v: unknown) => String(v));
           }
         }
+        retryAttemptRef.current = 0;
+        setRealEarthError(null);
         setSatTimesMap(nextMap);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : 'Error al consultar SSEC RealEarth';
+        setRealEarthError(msg);
+        if (retryAttemptRef.current < 3) {
+          const delay = computeBackoffMs(retryAttemptRef.current);
+          retryAttemptRef.current += 1;
+          backoffTimerRef.current = window.setTimeout(() => {
+            if (!cancelled) setFetchTrigger((c) => c + 1);
+          }, delay);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRealEarthLoading(false);
+      });
+
     return () => {
       cancelled = true;
+      if (backoffTimerRef.current !== null) {
+        window.clearTimeout(backoffTimerRef.current);
+        backoffTimerRef.current = null;
+      }
     };
-  }, [satCacheBucket]);
+  }, [satCacheBucket, fetchTrigger]);
 
+  // Loop unificado de 2 h (satélite + precipitación) con velocidad configurable 0.5x..4x
   useEffect(() => {
-    if (
-      timelineMode !== 'en_vivo' ||
-      !showRadarOverlay ||
-      !isPlaying ||
-      metricFocus !== 'resumen'
-    ) {
+    if (timelineMode !== 'en_vivo' || !isPlaying || metricFocus !== 'resumen') {
       return;
+    }
+
+    const intervalMs = computeFrameIntervalMs(playbackSpeed);
+
+    if (precipSource === 'rainviewer' && showRadarOverlay && radarData && radarData.frames.length > 1) {
+      const timer = window.setInterval(() => {
+        if (!document.hidden) {
+          setFrameIndex((prev) => (prev + 1) % radarData.frames.length);
+        }
+      }, intervalMs);
+      return () => clearInterval(timer);
     }
 
     if (goesFrames.length > 1) {
       const timer = window.setInterval(() => {
-        if (!document.hidden) setGoesFrameIndex((prev) => (prev + 1) % goesFrames.length);
-      }, 1550);
+        if (!document.hidden) {
+          setGoesFrameIndex((prev) => (prev + 1) % goesFrames.length);
+        }
+      }, intervalMs);
       return () => clearInterval(timer);
     }
 
-    if (radarData && radarData.frames.length > 1) {
+    if (showRadarOverlay && radarData && radarData.frames.length > 1) {
       const timer = window.setInterval(() => {
-        if (!document.hidden) setFrameIndex((prev) => (prev + 1) % radarData.frames.length);
-      }, 1350);
+        if (!document.hidden) {
+          setFrameIndex((prev) => (prev + 1) % radarData.frames.length);
+        }
+      }, intervalMs);
       return () => clearInterval(timer);
     }
   }, [
     timelineMode,
-    showRadarOverlay,
     isPlaying,
+    playbackSpeed,
     metricFocus,
+    precipSource,
+    showRadarOverlay,
     goesFrames,
     radarData,
     setGoesFrameIndex,
@@ -172,20 +288,27 @@ export function useRadarTimestamps(params: {
 
   useEffect(() => {
     if (timelineMode !== 'futuro_12h' || !isFuturePlaying) return;
+    const intervalMs = computeFrameIntervalMs(playbackSpeed, 1100);
     const timer = window.setInterval(() => {
       if (!document.hidden) onForecastHourChange((forecastHourOffset + 1) % 13);
-    }, 1100);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [timelineMode, isFuturePlaying, forecastHourOffset, onForecastHourChange]);
+  }, [timelineMode, isFuturePlaying, playbackSpeed, forecastHourOffset, onForecastHourChange]);
 
   return {
     satTimestampLabel,
     satLayerTime,
     satCacheBucket,
     goesFrames,
+    hasNoaaErr,
     goesFrameIndex,
     setGoesFrameIndex,
     frameIndex,
     setFrameIndex,
+    latestFrameAge,
+    jumpToLatestFrame,
+    realEarthLoading,
+    realEarthError,
+    retryRealEarth,
   };
 }

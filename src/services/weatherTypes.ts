@@ -149,12 +149,16 @@ export interface UserAlertPreferences {
 
 export interface RainViewerData {
   host: string;
+  generated?: number;
   frames: Array<{
     time: number;
     path: string;
-    isForecast: boolean;
   }>;
 }
+
+export type RainViewerFetchResult =
+  | { ok: true; data: RainViewerData; fetchedAt: number }
+  | { ok: false; error: string; status?: number };
 
 export type SimulationScenario =
   | 'tornado_supercelda'

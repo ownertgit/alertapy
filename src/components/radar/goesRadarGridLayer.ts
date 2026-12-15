@@ -86,6 +86,10 @@ export function createGoesRadarGridLayer(options: GoesRadarGridOptions): L.GridL
           }
 
           if (!errImg && !b13Img) {
+            if (!reportedStatus && onStatus) {
+              reportedStatus = true;
+              onStatus(false);
+            }
             done(undefined, tile);
             return;
           }

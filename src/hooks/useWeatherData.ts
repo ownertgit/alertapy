@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchCustomPointWeather,
   fetchParaguayLiveWeather,
-  fetchRainViewerRadar,
+  fetchRainViewerRadarStatus,
   type DepartmentWeather,
   type RainViewerData,
   type UserAlertPreferences,
@@ -26,6 +26,8 @@ function formatDataAge(timestamp: number): string {
 export function useWeatherData(prefs: UserAlertPreferences) {
   const [rawWeather, setRawWeather] = useState<DepartmentWeather[]>([]);
   const [radarData, setRadarData] = useState<RainViewerData | null>(null);
+  const [radarError, setRadarError] = useState<string | null>(null);
+  const [radarLoading, setRadarLoading] = useState<boolean>(true);
   const [customPoint, setCustomPoint] = useState<DepartmentWeather | null>(null);
   const [loadingPoint, setLoadingPoint] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
@@ -74,14 +76,18 @@ export function useWeatherData(prefs: UserAlertPreferences) {
         if (age < FRESH_CACHE_MS) {
           setLoading(false);
           if (Date.now() - radarLastFetchedRef.current >= FRESH_CACHE_MS) {
-            fetchRainViewerRadar()
-              .then((rv) => {
-                if (rv) {
-                  radarLastFetchedRef.current = Date.now();
-                  setRadarData(rv);
+            setRadarLoading(true);
+            fetchRainViewerRadarStatus()
+              .then((res) => {
+                if (res.ok) {
+                  radarLastFetchedRef.current = res.fetchedAt;
+                  setRadarData(res.data);
+                  setRadarError(null);
+                } else {
+                  setRadarError(res.error);
                 }
               })
-              .catch(() => {});
+              .finally(() => setRadarLoading(false));
           }
           return;
         }
@@ -116,11 +122,12 @@ export function useWeatherData(prefs: UserAlertPreferences) {
       }
 
       setLoading(true);
+      setRadarLoading(true);
       setErrorMsg(null);
       try {
         const results = await Promise.allSettled([
           fetchParaguayLiveWeather(prefsRef.current),
-          fetchRainViewerRadar(),
+          fetchRainViewerRadarStatus(),
         ]);
 
         const weatherResult = results[0];
@@ -183,9 +190,16 @@ export function useWeatherData(prefs: UserAlertPreferences) {
           }
         }
 
-        if (radarResult.status === 'fulfilled' && radarResult.value) {
-          radarLastFetchedRef.current = Date.now();
-          setRadarData(radarResult.value);
+        if (radarResult.status === 'fulfilled') {
+          if (radarResult.value.ok) {
+            radarLastFetchedRef.current = radarResult.value.fetchedAt;
+            setRadarData(radarResult.value.data);
+            setRadarError(null);
+          } else {
+            setRadarError(radarResult.value.error);
+          }
+        } else {
+          setRadarError('No se pudo consultar el servicio RainViewer.');
         }
       } catch (err) {
         setErrorMsg(
@@ -193,6 +207,7 @@ export function useWeatherData(prefs: UserAlertPreferences) {
         );
       } finally {
         setLoading(false);
+        setRadarLoading(false);
       }
     },
     [buildStaleMessage, clearRetryTimer]
@@ -290,9 +305,26 @@ export function useWeatherData(prefs: UserAlertPreferences) {
     setCustomPoint(null);
   }, []);
 
+  const retryRadar = useCallback(async () => {
+    setRadarLoading(true);
+    setRadarError(null);
+    const res = await fetchRainViewerRadarStatus();
+    if (res.ok) {
+      radarLastFetchedRef.current = res.fetchedAt;
+      setRadarData(res.data);
+      setRadarError(null);
+    } else {
+      setRadarError(res.error);
+    }
+    setRadarLoading(false);
+  }, []);
+
   return {
     rawWeather,
     radarData,
+    radarError,
+    radarLoading,
+    retryRadar,
     customPoint,
     loadingPoint,
     loading,
