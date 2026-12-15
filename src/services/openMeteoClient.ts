@@ -180,13 +180,19 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
       }
     }
 
+    const isStaleFromSw = forecastRes.headers?.get('x-alertapy-stale') === 'true';
+
     return PARAGUAY_DEPARTMENTS.map((dept, index) => {
       const item = list[index];
       const aqItem = aqList[index];
       const secondary: Record<string, unknown>[] = [];
       if (iconList?.[index]) secondary.push(iconList[index]);
       if (gfsList?.[index]) secondary.push(gfsList[index]);
-      return parseOpenMeteoItem(item, aqItem, dept, prefs, false, secondary);
+      const parsed = parseOpenMeteoItem(item, aqItem, dept, prefs, false, secondary);
+      if (isStaleFromSw) {
+        parsed.isServedFromStaleCache = true;
+      }
+      return parsed;
     });
   };
 

@@ -52,7 +52,7 @@ export async function sendBrowserPushNotification(
   const options: NotificationOptions = {
     body,
     icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    badge: '/notification-icon.svg',
     tag,
     requireInteraction: true,
     data: departmentId ? { departmentId, url: `/?dept=${encodeURIComponent(departmentId)}` } : undefined,

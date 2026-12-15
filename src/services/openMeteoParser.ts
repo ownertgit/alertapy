@@ -1,5 +1,5 @@
 import type { ParaguayDepartment } from '../data/paraguayRegions';
-import { PARAGUAY_TZ_LABEL } from '../lib/paraguayTime';
+import { PARAGUAY_TZ_LABEL, parseParaguayIsoToEpochMs } from '../lib/paraguayTime';
 import { maxSeverity, type HazardSeverity } from '../lib/severity';
 import type {
   DailyForecastPoint,
@@ -314,6 +314,7 @@ export function parseOpenMeteoItem(
     {
       department: dept,
       timestamp: nowTime,
+      dataTimestampMs: parseParaguayIsoToEpochMs(nowTime) ?? undefined,
       modelRunTime,
       temperature: parseNullableNumber(current.temperature_2m),
       apparentTemperature: parseNullableNumber(current.apparent_temperature ?? current.temperature_2m),

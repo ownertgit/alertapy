@@ -3,8 +3,10 @@ const DATA_CACHE_NAME = 'alertapy-runtime-data-v1';
 
 const CORE_ASSETS = [
   '/offline.html',
+  '/offline.js',
   '/manifest.json',
   '/icon.svg',
+  '/notification-icon.svg',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
@@ -69,6 +71,7 @@ self.addEventListener('fetch', (event) => {
 
   // Nunca interceptar ni cachear módulos Vite en desarrollo
   if (
+    event.request.mode !== 'navigate' &&
     url.origin === self.location.origin &&
     (url.pathname.startsWith('/src/') ||
       url.pathname.startsWith('/@') ||
@@ -98,7 +101,16 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const cached = await caches.match(event.request);
-          if (cached) return cached;
+          if (cached) {
+            const staleHeaders = new Headers(cached.headers);
+            staleHeaders.set('x-alertapy-stale', 'true');
+            const blob = await cached.blob();
+            return new Response(blob, {
+              status: cached.status,
+              statusText: cached.statusText,
+              headers: staleHeaders,
+            });
+          }
           return Response.error();
         })
     );
@@ -124,7 +136,16 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const cached = await caches.match(event.request);
-          if (cached) return cached;
+          if (cached) {
+            const staleHeaders = new Headers(cached.headers);
+            staleHeaders.set('x-alertapy-stale', 'true');
+            const blob = await cached.blob();
+            return new Response(blob, {
+              status: cached.status,
+              statusText: cached.statusText,
+              headers: staleHeaders,
+            });
+          }
           return Response.error();
         })
     );

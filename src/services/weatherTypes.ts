@@ -110,6 +110,8 @@ export interface DepartmentWeather {
   departmentDescription: string;
   isSimulated?: boolean;
   isCustomPoint?: boolean;
+  dataTimestampMs?: number;
+  isServedFromStaleCache?: boolean;
 }
 
 export interface AdvanceWarningSummary {

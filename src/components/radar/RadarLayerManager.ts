@@ -170,6 +170,7 @@ export class RadarLayerManager {
       maxZoom: 14,
       opacity: initialOpacity,
       errorTileUrl: TRANSPARENT_TILE,
+      crossOrigin: 'anonymous',
     });
 
     const entry: PooledTileEntry = {
@@ -540,6 +541,7 @@ export class RadarLayerManager {
       keepBuffer: 0,
       bounds: PARAGUAY_RV_BOUNDS,
       errorTileUrl: TRANSPARENT_TILE,
+      crossOrigin: 'anonymous',
     });
 
     const entry: PooledTileEntry = {
@@ -730,6 +732,7 @@ export class RadarLayerManager {
       maxZoom: 14,
       opacity: initialOpacity,
       errorTileUrl: TRANSPARENT_TILE,
+      crossOrigin: 'anonymous',
     });
 
     const entry: PooledTileEntry = {

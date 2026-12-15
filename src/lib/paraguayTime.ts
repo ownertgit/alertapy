@@ -31,6 +31,34 @@ export function formatParaguayTime(
 }
 
 /**
+ * Convierte un string horario ISO local ('YYYY-MM-DDTHH:mm' o 'YYYY-MM-DDTHH:mm:ss')
+ * en zona horaria America/Asuncion (UTC-3 permanente según Ley N° 7.354/2024)
+ * a epoch en milisegundos UTC.
+ */
+export function parseParaguayIsoToEpochMs(isoStr: string): number | null {
+  if (!isoStr || typeof isoStr !== 'string') return null;
+  const trimmed = isoStr.trim();
+  if (/[Z+-]\d{2}(?::?\d{2})?$/.test(trimmed) || trimmed.endsWith('Z')) {
+    const t = Date.parse(trimmed);
+    return Number.isNaN(t) ? null : t;
+  }
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) {
+    const fallback = Date.parse(trimmed);
+    return Number.isNaN(fallback) ? null : fallback;
+  }
+  const [, y, m, d, hh, mm, ss] = match;
+  return Date.UTC(
+    Number(y),
+    Number(m) - 1,
+    Number(d),
+    Number(hh) + 3, // Paraguay es UTC-3 permanente, por ende UTC = PYT + 3 horas
+    Number(mm),
+    Number(ss || 0)
+  );
+}
+
+/**
  * Formatea un string horario ISO local ('YYYY-MM-DDTHH:mm') o 'HH:mm'
  * proveniente de series horarias con zona America/Asuncion a 'HH:mm PYT'.
  */

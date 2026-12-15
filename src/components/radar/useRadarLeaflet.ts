@@ -172,6 +172,7 @@ export function useRadarLeaflet({
         maxZoom: 16,
         zIndex: 1,
         errorTileUrl: TRANSPARENT_TILE,
+        crossOrigin: 'anonymous',
       }
     ).addTo(baseLayersRef.current);
 
@@ -185,6 +186,7 @@ export function useRadarLeaflet({
         maxZoom: 16,
         opacity: 0.96,
         errorTileUrl: TRANSPARENT_TILE,
+        crossOrigin: 'anonymous',
       }
     ).addTo(bordersGroup);
 
