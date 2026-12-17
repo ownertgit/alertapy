@@ -32,10 +32,14 @@ export function formatParaguayTime(
 
 /**
  * Convierte un string horario ISO local ('YYYY-MM-DDTHH:mm' o 'YYYY-MM-DDTHH:mm:ss')
- * en zona horaria America/Asuncion (UTC-3 permanente según Ley N° 7.354/2024)
- * a epoch en milisegundos UTC.
+ * usando el desplazamiento `utc_offset_seconds` explícito entregado por el proveedor
+ * meteorológico (sin asumir un offset fijo si el tzdata difiere).
+ * Si no se provee `utcOffsetSeconds`, asume UTC-3 permanente (America/Asuncion).
  */
-export function parseParaguayIsoToEpochMs(isoStr: string): number | null {
+export function parseIsoWithUtcOffsetToEpochMs(
+  isoStr: string,
+  utcOffsetSeconds?: number | null
+): number | null {
   if (!isoStr || typeof isoStr !== 'string') return null;
   const trimmed = isoStr.trim();
   if (/[Z+-]\d{2}(?::?\d{2})?$/.test(trimmed) || trimmed.endsWith('Z')) {
@@ -48,14 +52,27 @@ export function parseParaguayIsoToEpochMs(isoStr: string): number | null {
     return Number.isNaN(fallback) ? null : fallback;
   }
   const [, y, m, d, hh, mm, ss] = match;
-  return Date.UTC(
+  const offsetSec =
+    typeof utcOffsetSeconds === 'number' && Number.isFinite(utcOffsetSeconds)
+      ? utcOffsetSeconds
+      : -3 * 3600;
+  const localAsUtcMs = Date.UTC(
     Number(y),
     Number(m) - 1,
     Number(d),
-    Number(hh) + 3, // Paraguay es UTC-3 permanente, por ende UTC = PYT + 3 horas
+    Number(hh),
     Number(mm),
     Number(ss || 0)
   );
+  return localAsUtcMs - offsetSec * 1000;
+}
+
+/**
+ * Fallback para convertir un string horario ISO local ('YYYY-MM-DDTHH:mm')
+ * asumiendo zona horaria America/Asuncion (UTC-3 permanente según Ley N° 7.354/2024).
+ */
+export function parseParaguayIsoToEpochMs(isoStr: string): number | null {
+  return parseIsoWithUtcOffsetToEpochMs(isoStr, -3 * 3600);
 }
 
 /**

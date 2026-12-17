@@ -1,10 +1,15 @@
 import React from 'react';
 import { AlertTriangle, Bell, Clock, ShieldAlert, Volume2, VolumeX, WifiOff } from 'lucide-react';
-import type { AdvanceWarningSummary, DepartmentWeather, SimulationScenario } from '../services/weatherService';
-import type { ToastNotice } from '../hooks/useAlertEngine';
+import type {
+  AdvanceWarningSummary,
+  DepartmentWeather,
+  SimulationScenario,
+  ToastNotice,
+} from '../services/weatherTypes';
 
 interface AppStatusBannersProps {
   staleWarning: string | null;
+  staleAlertsBanner?: string | null;
   isOnline: boolean;
   sirenBlocked: boolean;
   onUnlockAudio: () => void;
@@ -24,6 +29,7 @@ interface AppStatusBannersProps {
 
 export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
   staleWarning,
+  staleAlertsBanner = null,
   isOnline,
   sirenBlocked,
   onUnlockAudio,
@@ -44,6 +50,17 @@ export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
 
   return (
     <>
+      {staleAlertsBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2.5 rounded-xl border border-amber-500/60 bg-amber-950/55 px-4 py-2.5 text-xs font-medium text-amber-100 shadow-md"
+        >
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <span>{staleAlertsBanner}</span>
+        </div>
+      )}
+
       {staleWarning && (
         <div
           role="status"

@@ -64,6 +64,7 @@ export function App() {
     projectedCustomPoint,
     advanceWarnings,
     upcomingRiskByDept,
+    staleAlertsBanner,
     sirenPlaying,
     sirenBlocked,
     pushPermission,
@@ -199,6 +200,7 @@ export function App() {
       <main className="mx-auto w-full max-w-[1440px] min-w-0 flex-1 px-3 sm:px-6 pt-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:py-5 space-y-5">
         <AppStatusBanners
           staleWarning={staleWarning}
+          staleAlertsBanner={staleAlertsBanner}
           isOnline={isOnline}
           sirenBlocked={sirenBlocked}
           onUnlockAudio={() => sirenAudio.unlockAudio()}

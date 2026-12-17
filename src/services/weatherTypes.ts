@@ -169,3 +169,10 @@ export type SimulationScenario =
   | 'rafagas_sur'
   | 'ola_calor_uv'
   | 'humo_incendios';
+
+export interface ToastNotice {
+  title: string;
+  body: string;
+  severity?: HazardSeverity;
+}
+

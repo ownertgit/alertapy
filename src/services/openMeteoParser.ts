@@ -1,5 +1,9 @@
 import type { ParaguayDepartment } from '../data/paraguayRegions';
-import { PARAGUAY_TZ_LABEL, parseParaguayIsoToEpochMs } from '../lib/paraguayTime';
+import {
+  formatParaguayTime,
+  PARAGUAY_TZ_LABEL,
+  parseIsoWithUtcOffsetToEpochMs,
+} from '../lib/paraguayTime';
 import { maxSeverity, type HazardSeverity } from '../lib/severity';
 import type {
   DailyForecastPoint,
@@ -59,12 +63,25 @@ export function parseOpenMeteoItem(
     aqItem && aqItem.current && aqCurrent.us_aqi !== undefined && aqCurrent.us_aqi !== null
   );
 
+  const utcOffsetSeconds =
+    typeof item.utc_offset_seconds === 'number' && Number.isFinite(item.utc_offset_seconds)
+      ? item.utc_offset_seconds
+      : null;
+
   const rawTimeStr = typeof current.time === 'string' ? current.time : null;
+  const parsedCurrentEpochMs = rawTimeStr
+    ? parseIsoWithUtcOffsetToEpochMs(rawTimeStr, utcOffsetSeconds)
+    : null;
+
   let modelRunTime: string | null = null;
   if (rawTimeStr) {
-    const timeMatch = rawTimeStr.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/);
-    if (timeMatch) {
-      modelRunTime = `Corrida Open-Meteo: ${timeMatch[1]} ${PARAGUAY_TZ_LABEL}`;
+    if (utcOffsetSeconds !== null && parsedCurrentEpochMs !== null) {
+      modelRunTime = `Corrida Open-Meteo: ${formatParaguayTime(parsedCurrentEpochMs, { withZone: true })}`;
+    } else {
+      const timeMatch = rawTimeStr.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2})/);
+      if (timeMatch) {
+        modelRunTime = `Corrida Open-Meteo: ${timeMatch[1]} ${PARAGUAY_TZ_LABEL}`;
+      }
     }
   }
 
@@ -314,7 +331,7 @@ export function parseOpenMeteoItem(
     {
       department: dept,
       timestamp: nowTime,
-      dataTimestampMs: parseParaguayIsoToEpochMs(nowTime) ?? undefined,
+      dataTimestampMs: parsedCurrentEpochMs ?? parseIsoWithUtcOffsetToEpochMs(nowTime, utcOffsetSeconds) ?? undefined,
       modelRunTime,
       temperature: parseNullableNumber(current.temperature_2m),
       apparentTemperature: parseNullableNumber(current.apparent_temperature ?? current.temperature_2m),

@@ -14,7 +14,6 @@ import {
 import { SEVERITY_RANK } from '../lib/severity';
 import { sirenAudio } from '../services/sirenAudio';
 import {
-  buildPersonalizedAlertMessage,
   getNotificationPermissionState,
   registerAlertServiceWorker,
   requestPushPermission,
@@ -22,20 +21,20 @@ import {
   type AlertLogItem,
 } from '../services/pushService';
 import {
-  evaluateAlertDispatch,
   loadPersistedAlertTracks,
   savePersistedAlertTracks,
   type AlertTrackMap,
 } from '../services/alertDispatchState';
+import {
+  getStaleAlertsBannerMessage,
+  processAlertEngineCycle,
+} from '../services/alertEngineCoordinator';
+import type { ToastNotice } from '../services/weatherTypes';
+
+export type { ToastNotice };
 
 const ALERT_LOG_KEY = 'alertapy_alert_log_v1';
 const MAX_LOG_ENTRIES = 50;
-
-export interface ToastNotice {
-  title: string;
-  body: string;
-  severity?: HazardSeverity;
-}
 
 function loadCachedAlertLog(): AlertLogItem[] {
   try {
@@ -65,6 +64,7 @@ export function useAlertEngine(
   );
   const [alertLog, setAlertLog] = useState<AlertLogItem[]>(loadCachedAlertLog);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
 
   const liveTracksRef = useRef<AlertTrackMap>(loadPersistedAlertTracks());
   const simTracksRef = useRef<AlertTrackMap>({});
@@ -74,9 +74,13 @@ export function useAlertEngine(
     registerAlertServiceWorker();
     const unsubPlay = sirenAudio.subscribe(setSirenPlaying);
     const unsubBlock = sirenAudio.subscribeBlocked(setSirenBlocked);
+    const clockTimer = window.setInterval(() => {
+      setClockNow(Date.now());
+    }, 60_000);
     return () => {
       unsubPlay();
       unsubBlock();
+      window.clearInterval(clockTimer);
     };
   }, []);
 
@@ -133,151 +137,45 @@ export function useAlertEngine(
       });
   }, [upcomingRiskByDept, prefs.monitoredDepartmentIds]);
 
+  const staleAlertsBanner = useMemo(() => {
+    return getStaleAlertsBannerMessage(
+      evaluatedLiveWeather,
+      prefs,
+      Boolean(simulation),
+      clockNow
+    );
+  }, [evaluatedLiveWeather, prefs, simulation, clockNow]);
+
   useEffect(() => {
     if (liveOrSimDepartments.length === 0) return;
 
     const now = Date.now();
-    const cooldownMs = simulation ? 3000 : 10 * 60 * 1000;
-    const advanceCooldownMs = simulation ? 3000 : 45 * 60 * 1000;
     const isSimMode = Boolean(simulation);
     const tracks = isSimMode ? simTracksRef.current : liveTracksRef.current;
-    let tracksChanged = false;
-    let dispatchedImmediateToast = false;
 
-    liveOrSimDepartments.forEach((deptWeather) => {
-      const deptId = deptWeather.department.id;
-      const msg = buildPersonalizedAlertMessage(deptWeather, prefs);
-      const decision = evaluateAlertDispatch({
-        severity: msg ? deptWeather.overallSeverity : 'normal',
-        hazardTypes: msg ? msg.matchedHazardTypes : [],
-        prevTrack: tracks[deptId],
+    void processAlertEngineCycle(
+      {
+        departments: liveOrSimDepartments,
+        prefs,
+        isSimMode,
+        tracks,
+        pushPermission,
         now,
-        cooldownMs,
-      });
-
-      if (decision.nextTrack) {
-        tracks[deptId] = decision.nextTrack;
-        tracksChanged = true;
-      } else if (tracks[deptId]) {
-        delete tracks[deptId];
-        tracksChanged = true;
+        lastManualSirenAt: lastManualSirenAtRef.current,
+      },
+      {
+        sendPush: sendBrowserPushNotification,
+        startSiren: (tone, volume, durationMs) => {
+          sirenAudio.start(tone, volume, durationMs);
+        },
+        onToast: setToastNotice,
+        onAppendLog: (item) => {
+          setAlertLog((prev) => [item, ...prev].slice(0, MAX_LOG_ENTRIES));
+        },
+        saveTracks: savePersistedAlertTracks,
       }
-
-      if (msg && decision.shouldDispatch) {
-        const timeLabel = formatParaguayTime(Date.now(), { includeSeconds: true });
-
-        const canNotifySystem = prefs.pushEnabled && pushPermission === 'granted';
-        const allowAutoSiren =
-          !isSimMode &&
-          !deptWeather.isSimulated &&
-          msg.shouldSiren &&
-          prefs.sirenEnabled &&
-          prefs.autoSirenOnExtreme;
-
-        const dispatchNotification = canNotifySystem
-          ? sendBrowserPushNotification(msg.title, msg.body, `alertapy-${deptId}`, deptId)
-          : Promise.resolve(false);
-
-        dispatchNotification.then((sent) => {
-          setAlertLog((prev) =>
-            [
-              {
-                id: `${deptId}-${deptWeather.overallSeverity}-${now}`,
-                timestamp: timeLabel,
-                departmentId: deptId,
-                departmentName: deptWeather.department.name,
-                severity: deptWeather.overallSeverity,
-                title: msg.title,
-                body: msg.body,
-                hazards: msg.matchedHazards,
-                pushDispatched: sent,
-                sirenTriggered: allowAutoSiren,
-              },
-              ...prev,
-            ].slice(0, MAX_LOG_ENTRIES)
-          );
-        });
-
-        dispatchedImmediateToast = true;
-        setToastNotice({
-          title: msg.title,
-          body: msg.body,
-          severity: deptWeather.overallSeverity,
-        });
-
-        if (allowAutoSiren && Date.now() - lastManualSirenAtRef.current > 1500) {
-          sirenAudio.start(prefs.sirenTone, prefs.sirenVolume, 20000);
-        }
-      }
-
-      const advKey = `adv:${deptId}`;
-      const advWarning = findUpcomingDepartmentRisk(deptWeather, prefs, {
-        minLeadHours: 2,
-        requireMonitored: true,
-      });
-      const advDecision = evaluateAlertDispatch({
-        severity: advWarning ? advWarning.severity : 'normal',
-        hazardTypes: advWarning ? advWarning.matchedHazardTypes : [],
-        prevTrack: tracks[advKey],
-        now,
-        cooldownMs: advanceCooldownMs,
-      });
-
-      if (advDecision.nextTrack) {
-        tracks[advKey] = advDecision.nextTrack;
-        tracksChanged = true;
-      } else if (tracks[advKey]) {
-        delete tracks[advKey];
-        tracksChanged = true;
-      }
-
-      if (advWarning && advDecision.shouldDispatch) {
-        const timeLabel = formatParaguayTime(Date.now(), { includeSeconds: true });
-
-        const canNotifySystem = prefs.pushEnabled && pushPermission === 'granted';
-        const dispatchAdvNotification = canNotifySystem
-          ? sendBrowserPushNotification(
-              advWarning.title,
-              advWarning.body,
-              `alertapy-adv-${deptId}`,
-              deptId
-            )
-          : Promise.resolve(false);
-
-        dispatchAdvNotification.then((sent) => {
-          setAlertLog((prev) =>
-            [
-              {
-                id: `${advKey}-${advWarning.severity}-${now}`,
-                timestamp: timeLabel,
-                departmentId: deptId,
-                departmentName: deptWeather.department.name,
-                severity: advWarning.severity,
-                title: advWarning.title,
-                body: advWarning.body,
-                hazards: advWarning.matchedHazards,
-                pushDispatched: sent,
-                sirenTriggered: false,
-              },
-              ...prev,
-            ].slice(0, MAX_LOG_ENTRIES)
-          );
-        });
-
-        if (!dispatchedImmediateToast) {
-          setToastNotice({
-            title: advWarning.title,
-            body: advWarning.body,
-            severity: advWarning.severity,
-          });
-        }
-      }
-    });
-
-    if (tracksChanged && !isSimMode) {
-      savePersistedAlertTracks(tracks);
-    }
-  }, [liveOrSimDepartments, prefs, simulation, pushPermission]);
+    );
+  }, [liveOrSimDepartments, prefs, simulation, pushPermission, clockNow]);
 
   const handleRequestPush = useCallback(async () => {
     await sirenAudio.unlockAudio();
@@ -419,6 +317,7 @@ export function useAlertEngine(
     projectedCustomPoint,
     advanceWarnings,
     upcomingRiskByDept,
+    staleAlertsBanner,
     sirenPlaying,
     sirenBlocked,
     pushPermission,

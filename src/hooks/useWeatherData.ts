@@ -9,6 +9,7 @@ import {
   type UserAlertPreferences,
 } from '../services/weatherService';
 import { getOpenMeteoCooldownMs, HttpStatusError } from '../services/openMeteoClient';
+import { evaluateStaleAlertGuard } from '../services/alertSafetyGuard';
 import { readWeatherCache, writeWeatherCache } from '../services/weatherCacheDb';
 
 const FRESH_CACHE_MS = 5 * 60 * 1000;
@@ -37,6 +38,7 @@ export function useWeatherData(prefs: UserAlertPreferences) {
   const [staleWarning, setStaleWarning] = useState<string | null>(null);
 
   const lastValidTimestampRef = useRef<number | null>(null);
+  const lastFetchedAtRef = useRef<number>(0);
   const lastUpdatedLabelRef = useRef<string>('--:--');
   const staleDetailRef = useRef<string | null>(null);
   const prefsRef = useRef(prefs);
@@ -70,11 +72,11 @@ export function useWeatherData(prefs: UserAlertPreferences) {
     async (force = false) => {
       if (document.hidden && !force) return;
 
-      // Skip automatic Open-Meteo fetch if cache is still fresh (< 5 min),
+      // Skip automatic Open-Meteo fetch if last fetch is still fresh (< 5 min),
       // while refreshing RainViewer radar frames if stale or not yet populated
-      if (!force && lastValidTimestampRef.current) {
-        const age = Date.now() - lastValidTimestampRef.current;
-        if (age < FRESH_CACHE_MS) {
+      if (!force && lastFetchedAtRef.current > 0) {
+        const fetchAge = Date.now() - lastFetchedAtRef.current;
+        if (fetchAge < FRESH_CACHE_MS) {
           setLoading(false);
           if (Date.now() - radarLastFetchedRef.current >= FRESH_CACHE_MS) {
             setRadarLoading(true);
@@ -138,25 +140,56 @@ export function useWeatherData(prefs: UserAlertPreferences) {
           clearRetryTimer();
           const weatherList = weatherResult.value;
           const now = Date.now();
-          const updatedLabel = formatParaguayTime(now);
+          const payloadTimestampMs =
+            weatherList.reduce<number | null>(
+              (minTs, dw) =>
+                typeof dw.dataTimestampMs === 'number' && Number.isFinite(dw.dataTimestampMs)
+                  ? minTs === null
+                    ? dw.dataTimestampMs
+                    : Math.min(minTs, dw.dataTimestampMs)
+                  : minTs,
+              null
+            ) ?? now;
+          const isSwStale = weatherList.some((dw) => Boolean(dw.isServedFromStaleCache));
+          const updatedLabel = formatParaguayTime(payloadTimestampMs);
+
           setRawWeather(weatherList);
           setLastUpdated(updatedLabel);
           lastUpdatedLabelRef.current = updatedLabel;
-          lastValidTimestampRef.current = now;
-          staleDetailRef.current = null;
-          setStaleWarning(null);
+          lastValidTimestampRef.current = payloadTimestampMs;
+          lastFetchedAtRef.current = isSwStale ? 0 : now;
 
-          const cacheRes = await writeWeatherCache({
-            weather: weatherList,
-            updatedAt: updatedLabel,
-            timestamp: now,
+          const freshness = evaluateStaleAlertGuard({
+            dataTimestampMs: payloadTimestampMs,
+            now,
+            isSimulation: false,
+            isServedFromStaleCache: isSwStale,
           });
-          if (cacheRes.quotaExceeded) {
-            setStaleWarning(
-              cacheRes.ok
-                ? 'Espacio de almacenamiento limitado: se guardó una versión compacta en IndexedDB.'
-                : 'Espacio de almacenamiento lleno: no se pudo guardar el pronóstico sin conexión.'
-            );
+
+          if (isSwStale) {
+            staleDetailRef.current = 'Respuesta servida desde caché sin conexión del Service Worker.';
+            setStaleWarning(buildStaleMessage(staleDetailRef.current));
+          } else if (freshness.shouldBlockDispatch) {
+            staleDetailRef.current = 'La corrida recibida supera el límite de frescura operativa.';
+            setStaleWarning(buildStaleMessage(staleDetailRef.current));
+          } else {
+            staleDetailRef.current = null;
+            setStaleWarning(null);
+          }
+
+          if (!isSwStale) {
+            const cacheRes = await writeWeatherCache({
+              weather: weatherList,
+              updatedAt: updatedLabel,
+              timestamp: payloadTimestampMs,
+            });
+            if (cacheRes.quotaExceeded) {
+              setStaleWarning(
+                cacheRes.ok
+                  ? 'Espacio de almacenamiento limitado: se guardó una versión compacta en IndexedDB.'
+                  : 'Espacio de almacenamiento lleno: no se pudo guardar el pronóstico sin conexión.'
+              );
+            }
           }
         } else {
           const err = weatherResult.reason;
@@ -220,12 +253,15 @@ export function useWeatherData(prefs: UserAlertPreferences) {
       const cached = await readWeatherCache();
       if (cancelled) return;
       if (cached) {
-        lastValidTimestampRef.current = cached.timestamp;
-        lastUpdatedLabelRef.current = cached.updatedAt;
+        const cachedDataTs = cached.weather[0]?.dataTimestampMs ?? cached.timestamp;
+        const cachedLabel = formatParaguayTime(cachedDataTs);
+        lastValidTimestampRef.current = cachedDataTs;
+        lastFetchedAtRef.current = cached.timestamp;
+        lastUpdatedLabelRef.current = cachedLabel;
         setRawWeather(cached.weather);
-        setLastUpdated(cached.updatedAt);
+        setLastUpdated(cachedLabel);
         setLoading(false);
-        const age = Date.now() - cached.timestamp;
+        const age = Date.now() - cachedDataTs;
         if (age >= FRESH_CACHE_MS) {
           staleDetailRef.current = 'Actualizando en segundo plano.';
           setStaleWarning(buildStaleMessage(staleDetailRef.current));
