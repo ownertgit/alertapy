@@ -60,7 +60,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
             type="button"
             aria-pressed={satelliteProduct === 'infrared'}
             onClick={() => onSelectProduct('infrared')}
-            className={`min-h-[34px] flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               satelliteProduct === 'infrared'
                 ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-500/40'
                 : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -73,7 +73,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
             type="button"
             aria-pressed={satelliteProduct === 'cloud_top'}
             onClick={() => onSelectProduct('cloud_top')}
-            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               satelliteProduct === 'cloud_top'
                 ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-500/40'
                 : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -85,7 +85,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
             type="button"
             aria-pressed={satelliteProduct === 'infrared_color'}
             onClick={() => onSelectProduct('infrared_color')}
-            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               satelliteProduct === 'infrared_color'
                 ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-500/40'
                 : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -97,7 +97,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
             type="button"
             aria-pressed={satelliteProduct === 'geocolor'}
             onClick={() => onSelectProduct('geocolor')}
-            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               satelliteProduct === 'geocolor'
                 ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-500/40'
                 : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -111,7 +111,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           type="button"
           aria-pressed={showRadarOverlay}
           onClick={onToggleRadar}
-          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
             showRadarOverlay
               ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-100'
               : 'border-slate-700 bg-[#070B12] text-slate-300 hover:text-slate-100'
@@ -125,7 +125,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           type="button"
           aria-pressed={showLightningOverlay}
           onClick={onToggleLightning}
-          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
             showLightningOverlay
               ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
               : 'border-slate-700 bg-[#070B12] text-slate-300 hover:text-slate-100'
@@ -139,7 +139,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           type="button"
           aria-pressed={showWindOverlay}
           onClick={onToggleWind}
-          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`min-h-[36px] flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
             showWindOverlay
               ? 'border-sky-400/50 bg-sky-500/20 text-sky-100'
               : 'border-slate-700 bg-[#070B12] text-slate-300 hover:text-slate-100'
@@ -165,7 +165,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
                 type="button"
                 aria-pressed={metricFocus === item.id}
                 onClick={() => onSelectFocus(item.id)}
-                className={`min-h-[32px] flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`min-h-[36px] flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   metricFocus === item.id
                     ? 'bg-slate-700 text-slate-50'
                     : 'text-slate-400 hover:text-slate-200'
@@ -203,7 +203,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           onClick={onLocateUser}
           disabled={locating}
           title="Centrar en mi ubicación GPS"
-          className="min-h-[36px] flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#070B12] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+          className="min-h-[36px] flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#070B12] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
         >
           <Crosshair className="h-3.5 w-3.5 text-cyan-400" />
           <span className="hidden sm:inline">{locating ? 'GPS...' : 'Mi Ubicación'}</span>
@@ -214,7 +214,7 @@ export const RadarToolbar: React.FC<RadarToolbarProps> = ({
           onClick={onCenterParaguay}
           title="Centrar vista en todo Paraguay"
           aria-label="Centrar vista en todo Paraguay"
-          className="min-h-[36px] flex items-center justify-center rounded-lg border border-slate-700 bg-[#070B12] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer"
+          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-700 bg-[#070B12] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
         >
           <RotateCcw className="h-3.5 w-3.5" />
         </button>

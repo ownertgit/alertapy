@@ -39,6 +39,7 @@ export interface ParaguayRadarMapProps {
   aqiThreshold?: number;
   forecastHourOffset: number;
   onForecastHourChange: (hour: number) => void;
+  isVisible?: boolean;
 }
 
 export interface WindParticle {

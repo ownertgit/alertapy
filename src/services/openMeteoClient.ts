@@ -13,7 +13,7 @@ import { decodeWmoWeather } from './weatherUtils';
 
 const OPEN_METEO_PARAMS =
   `&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,precipitation,rain,weather_code,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,surface_pressure,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index,visibility` +
-  `&hourly=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,pressure_msl,wind_speed_10m,wind_direction_10m,precipitation,precipitation_probability,weather_code,wind_gusts_10m,cape,uv_index,visibility` +
+  `&hourly=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,pressure_msl,wind_speed_10m,wind_direction_10m,precipitation,precipitation_probability,weather_code,wind_gusts_10m,cape,lifted_index,convective_inhibition,wind_speed_850hPa,wind_speed_500hPa,uv_index,visibility` +
   `&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max,weather_code,sunrise,sunset` +
   `&timezone=America%2FAsuncion&forecast_days=7`;
 
@@ -25,6 +25,8 @@ const OPEN_METEO_ENSEMBLE_PARAMS =
 const OPEN_METEO_AQ_PARAMS = `&current=us_aqi,pm2_5,pm10&timezone=America%2FAsuncion`;
 const COOLDOWN_STORAGE_KEY = 'alertapy_om_cooldown_until';
 const DEFAULT_429_COOLDOWN_MS = 60 * 1000;
+const MAX_429_COOLDOWN_MS = 60 * 60 * 1000; // Hasta 1 hora
+const DEFAULT_OPEN_METEO_TIMEOUT_MS = 15_000;
 
 export class HttpStatusError extends Error {
   status: number;
@@ -38,21 +40,35 @@ export class HttpStatusError extends Error {
   }
 }
 
-function parseRetryAfterMs(res: Response): number {
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+export function parseRetryAfterMs(res: Response, nowMs = Date.now()): number {
   const retryAfter = res.headers.get('Retry-After');
   if (retryAfter) {
-    const secs = Number(retryAfter);
+    const secs = Number(retryAfter.trim());
     if (Number.isFinite(secs) && secs > 0) {
-      return Math.min(120_000, Math.max(5_000, secs * 1000));
+      return Math.min(MAX_429_COOLDOWN_MS, Math.max(5_000, secs * 1000));
+    }
+    const dateMs = Date.parse(retryAfter);
+    if (Number.isFinite(dateMs)) {
+      const diffMs = dateMs - nowMs;
+      if (diffMs > 0) {
+        return Math.min(MAX_429_COOLDOWN_MS, Math.max(5_000, diffMs));
+      }
     }
   }
   const reset = res.headers.get('X-RateLimit-Reset');
   if (reset) {
-    const resetSec = Number(reset);
+    const resetSec = Number(reset.trim());
     if (Number.isFinite(resetSec)) {
-      const diffMs = resetSec * 1000 - Date.now();
-      if (diffMs > 1000 && diffMs <= 120_000) {
-        return diffMs + 1000;
+      const diffMs = resetSec * 1000 - nowMs;
+      if (diffMs > 1000 && diffMs <= MAX_429_COOLDOWN_MS) {
+        return Math.max(5_000, diffMs + 1000);
       }
     }
   }
@@ -76,36 +92,171 @@ export function getOpenMeteoCooldownMs(): number {
   }
 }
 
-function setOpenMeteoCooldown(ms: number): void {
+export function setOpenMeteoCooldown(ms: number): void {
   try {
-    localStorage.setItem(COOLDOWN_STORAGE_KEY, String(Date.now() + ms));
+    const clamped = Math.min(MAX_429_COOLDOWN_MS, Math.max(0, ms));
+    localStorage.setItem(COOLDOWN_STORAGE_KEY, String(Date.now() + clamped));
   } catch {
     // Ignore storage errors
   }
 }
 
+export function clearOpenMeteoCooldown(): void {
+  try {
+    localStorage.removeItem(COOLDOWN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function createAbortError(message = 'Consulta cancelada'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function fetchWithExponentialRetry<T>(
   fn: () => Promise<T>,
   retries = 3,
-  delay = 800
+  delay = 800,
+  signal?: AbortSignal
 ): Promise<T> {
+  if (signal?.aborted) throw createAbortError();
   try {
     return await fn();
   } catch (err) {
+    if (isAbortError(err) || signal?.aborted) throw err;
     // Never retry 4xx client/rate-limit errors in a tight loop; only retry network or 5xx
     if (err instanceof HttpStatusError && err.status >= 400 && err.status < 500) {
       throw err;
     }
     if (retries <= 1) throw err;
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    return fetchWithExponentialRetry(fn, retries - 1, delay * 2);
+    await waitAbortable(delay, signal);
+    return fetchWithExponentialRetry(fn, retries - 1, delay * 2, signal);
   }
+}
+
+export interface OpenMeteoFetchOptions {
+  fetchFn?: typeof fetch;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+  errorContext?: string;
+}
+
+export async function openMeteoFetch(
+  url: string,
+  options: OpenMeteoFetchOptions = {}
+): Promise<Response> {
+  const {
+    fetchFn = fetch,
+    signal,
+    timeoutMs = DEFAULT_OPEN_METEO_TIMEOUT_MS,
+    retries = 3,
+    retryDelayMs = 800,
+    errorContext = 'Open-Meteo',
+  } = options;
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const cooldownMs = getOpenMeteoCooldownMs();
+  if (cooldownMs > 0) {
+    throw new HttpStatusError(
+      429,
+      `Límite temporal de ${errorContext} (429). Reintento en ${Math.ceil(cooldownMs / 1000)} s.`,
+      cooldownMs
+    );
+  }
+
+  return fetchWithExponentialRetry(
+    async () => {
+      if (signal?.aborted) throw createAbortError();
+      const attemptCooldown = getOpenMeteoCooldownMs();
+      if (attemptCooldown > 0) {
+        throw new HttpStatusError(
+          429,
+          `Límite temporal de ${errorContext} (429). Reintento en ${Math.ceil(attemptCooldown / 1000)} s.`,
+          attemptCooldown
+        );
+      }
+
+      const controller = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort();
+      if (signal) {
+        if (signal.aborted) throw createAbortError();
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+      const timeoutId =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, timeoutMs)
+          : null;
+
+      try {
+        const res = await fetchFn(url, { signal: controller.signal });
+        if (!res.ok) {
+          if (res.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(res);
+            setOpenMeteoCooldown(retryAfterMs);
+            throw new HttpStatusError(
+              429,
+              `Límite temporal ${errorContext} (HTTP 429)`,
+              retryAfterMs
+            );
+          }
+          throw new HttpStatusError(
+            res.status,
+            `Error al consultar ${errorContext} (HTTP ${res.status})`
+          );
+        }
+        return res;
+      } catch (err) {
+        if (timedOut && isAbortError(err) && !signal?.aborted) {
+          throw new Error(`Tiempo de espera agotado al consultar ${errorContext} (${timeoutMs} ms).`, {
+            cause: err,
+          });
+        }
+        throw err;
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onExternalAbort);
+      }
+    },
+    retries,
+    retryDelayMs,
+    signal
+  );
 }
 
 let inFlightParaguayWeather: Promise<DepartmentWeather[]> | null = null;
 
-export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Promise<DepartmentWeather[]> {
-  if (inFlightParaguayWeather) {
+export async function fetchParaguayLiveWeather(
+  prefs: UserAlertPreferences,
+  options: Pick<OpenMeteoFetchOptions, 'fetchFn' | 'signal' | 'timeoutMs'> = {}
+): Promise<DepartmentWeather[]> {
+  if (!options.fetchFn && !options.signal && inFlightParaguayWeather) {
     return inFlightParaguayWeather;
   }
 
@@ -129,8 +280,11 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
 
     const fetchEnsembleSafe = async (url: string): Promise<Record<string, unknown>[] | null> => {
       try {
-        const res = await fetch(url);
-        if (!res.ok) return null;
+        const res = await openMeteoFetch(url, {
+          ...options,
+          retries: 1,
+          errorContext: 'Open-Meteo Ensemble',
+        });
         const json: unknown = await res.json();
         const arr = Array.isArray(json) ? json : [json];
         return arr.length === PARAGUAY_DEPARTMENTS.length ? (arr as Record<string, unknown>[]) : null;
@@ -140,22 +294,12 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
     };
 
     const [forecastRes, iconList, gfsList] = await Promise.all([
-      fetchWithExponentialRetry(
-        async () => {
-          const res = await fetch(forecastUrl);
-          if (!res.ok) {
-            if (res.status === 429) {
-              const retryAfterMs = parseRetryAfterMs(res);
-              setOpenMeteoCooldown(retryAfterMs);
-              throw new HttpStatusError(429, `Límite temporal Open-Meteo (HTTP 429)`, retryAfterMs);
-            }
-            throw new HttpStatusError(res.status, `Error al consultar Open-Meteo (HTTP ${res.status})`);
-          }
-          return res;
-        },
-        3,
-        800
-      ),
+      openMeteoFetch(forecastUrl, {
+        ...options,
+        retries: 3,
+        retryDelayMs: 800,
+        errorContext: 'Open-Meteo',
+      }),
       fetchEnsembleSafe(iconUrl),
       fetchEnsembleSafe(gfsUrl),
     ]);
@@ -166,14 +310,16 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
     let aqList = (await readAirQualityCache()) ?? [];
     if (aqList.length === 0) {
       try {
-        const aqRes = await fetch(aqUrl);
-        if (aqRes.ok) {
-          const aqData = await aqRes.json();
-          const parsedAq = Array.isArray(aqData) ? aqData : [aqData];
-          if (parsedAq.length === PARAGUAY_DEPARTMENTS.length) {
-            aqList = parsedAq;
-            await writeAirQualityCache(parsedAq);
-          }
+        const aqRes = await openMeteoFetch(aqUrl, {
+          ...options,
+          retries: 1,
+          errorContext: 'Open-Meteo Calidad de Aire',
+        });
+        const aqData = await aqRes.json();
+        const parsedAq = Array.isArray(aqData) ? aqData : [aqData];
+        if (parsedAq.length === PARAGUAY_DEPARTMENTS.length) {
+          aqList = parsedAq;
+          await writeAirQualityCache(parsedAq);
         }
       } catch {
         aqList = [];
@@ -196,18 +342,22 @@ export async function fetchParaguayLiveWeather(prefs: UserAlertPreferences): Pro
     });
   };
 
-  inFlightParaguayWeather = run().finally(() => {
-    inFlightParaguayWeather = null;
-  });
+  if (!options.fetchFn && !options.signal) {
+    inFlightParaguayWeather = run().finally(() => {
+      inFlightParaguayWeather = null;
+    });
+    return inFlightParaguayWeather;
+  }
 
-  return inFlightParaguayWeather;
+  return run();
 }
 
 export async function fetchCustomPointWeather(
   lat: number,
   lon: number,
   nearestDept: ParaguayDepartment,
-  prefs: UserAlertPreferences
+  prefs: UserAlertPreferences,
+  options: Pick<OpenMeteoFetchOptions, 'fetchFn' | 'signal' | 'timeoutMs'> = {}
 ): Promise<DepartmentWeather> {
   const cooldownMs = getOpenMeteoCooldownMs();
   if (cooldownMs > 0) {
@@ -223,35 +373,22 @@ export async function fetchCustomPointWeather(
   const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}${OPEN_METEO_AQ_PARAMS}`;
 
   const [forecastRes, iconItem] = await Promise.all([
-    fetchWithExponentialRetry(
-      async () => {
-        const res = await fetch(forecastUrl);
-        if (!res.ok) {
-          if (res.status === 429) {
-            const retryAfterMs = parseRetryAfterMs(res);
-            setOpenMeteoCooldown(retryAfterMs);
-            throw new HttpStatusError(
-              429,
-              `No se pudo obtener el pronóstico para esta coordenada (429)`,
-              retryAfterMs
-            );
-          }
-          throw new HttpStatusError(
-            res.status,
-            `No se pudo obtener el pronóstico para esta coordenada (${res.status})`
-          );
-        }
-        return res;
-      },
-      3,
-      800
-    ),
+    openMeteoFetch(forecastUrl, {
+      ...options,
+      retries: 3,
+      retryDelayMs: 800,
+      errorContext: 'Open-Meteo (punto)',
+    }),
     (async () => {
       try {
-        const r = await fetch(iconUrl);
-        if (!r.ok) return null;
+        const r = await openMeteoFetch(iconUrl, {
+          ...options,
+          retries: 1,
+          errorContext: 'Open-Meteo ICON (punto)',
+        });
         return (await r.json()) as Record<string, unknown>;
-      } catch {
+      } catch (err) {
+        if (isAbortError(err)) throw err;
         return null;
       }
     })(),
@@ -261,11 +398,14 @@ export async function fetchCustomPointWeather(
   const [item] = validateOpenMeteoResponse(rawItem, 1);
   let aqItem: Record<string, unknown> | undefined;
   try {
-    const aqRes = await fetch(aqUrl);
-    if (aqRes.ok) {
-      aqItem = await aqRes.json();
-    }
-  } catch {
+    const aqRes = await openMeteoFetch(aqUrl, {
+      ...options,
+      retries: 1,
+      errorContext: 'Open-Meteo Calidad de Aire (punto)',
+    });
+    aqItem = await aqRes.json();
+  } catch (err) {
+    if (isAbortError(err)) throw err;
     aqItem = undefined;
   }
 
@@ -322,6 +462,9 @@ export function projectDepartmentWeatherAtHour(
       windGusts: pt.windGusts,
       windDirection: pt.windDirection,
       cape: pt.cape,
+      liftedIndex: pt.liftedIndex ?? null,
+      convectiveInhibition: pt.convectiveInhibition ?? null,
+      windShear850To500Kmh: pt.windShear850To500Kmh ?? null,
       uvIndex: pt.uvIndex,
       visibilityKm: pt.visibilityKm,
       rain6hAccumulated: rainWindow,

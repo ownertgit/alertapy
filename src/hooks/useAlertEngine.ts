@@ -29,6 +29,13 @@ import {
   getStaleAlertsBannerMessage,
   processAlertEngineCycle,
 } from '../services/alertEngineCoordinator';
+import {
+  getBackgroundPushStatus,
+  subscribeBackgroundPush,
+  syncBackgroundPushSubscription,
+  unsubscribeBackgroundPush,
+  type BackgroundPushStatus,
+} from '../services/webPushClient';
 import type { ToastNotice } from '../services/weatherTypes';
 
 export type { ToastNotice };
@@ -62,6 +69,8 @@ export function useAlertEngine(
   const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
   );
+  const [backgroundPushStatus, setBackgroundPushStatus] =
+    useState<BackgroundPushStatus>('unconfigured');
   const [alertLog, setAlertLog] = useState<AlertLogItem[]>(loadCachedAlertLog);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
@@ -69,6 +78,11 @@ export function useAlertEngine(
   const liveTracksRef = useRef<AlertTrackMap>(loadPersistedAlertTracks());
   const simTracksRef = useRef<AlertTrackMap>({});
   const lastManualSirenAtRef = useRef<number>(0);
+  const monitoredDeptIdsRef = useRef<string[]>(prefs.monitoredDepartmentIds);
+
+  useEffect(() => {
+    monitoredDeptIdsRef.current = prefs.monitoredDepartmentIds;
+  }, [prefs.monitoredDepartmentIds]);
 
   useEffect(() => {
     registerAlertServiceWorker();
@@ -77,12 +91,56 @@ export function useAlertEngine(
     const clockTimer = window.setInterval(() => {
       setClockNow(Date.now());
     }, 60_000);
+
+    const refreshBgStatus = () => {
+      void getBackgroundPushStatus().then(setBackgroundPushStatus);
+    };
+    refreshBgStatus();
+
+    const syncPermission = () => {
+      const next = getNotificationPermissionState();
+      setPushPermission((prev) => (prev === next ? prev : next));
+      refreshBgStatus();
+    };
+
+    const onSwPushMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PUSH_SUBSCRIPTION_CHANGED') {
+        void syncBackgroundPushSubscription(monitoredDeptIdsRef.current).then(refreshBgStatus);
+      }
+    };
+
+    let permStatus: PermissionStatus | null = null;
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' })
+        .then((status) => {
+          permStatus = status;
+          syncPermission();
+          status.onchange = syncPermission;
+        })
+        .catch(() => {
+          // Permissions API not available on some browsers (e.g. older Safari)
+        });
+    }
+
+    navigator.serviceWorker?.addEventListener('message', onSwPushMessage);
+    document.addEventListener('visibilitychange', syncPermission);
+    window.addEventListener('focus', syncPermission);
+
     return () => {
       unsubPlay();
       unsubBlock();
       window.clearInterval(clockTimer);
+      navigator.serviceWorker?.removeEventListener('message', onSwPushMessage);
+      document.removeEventListener('visibilitychange', syncPermission);
+      window.removeEventListener('focus', syncPermission);
+      if (permStatus) permStatus.onchange = null;
     };
   }, []);
+
+  useEffect(() => {
+    sirenAudio.setAudioEnabled(prefs.sirenEnabled);
+  }, [prefs.sirenEnabled]);
 
   useEffect(() => {
     try {
@@ -166,7 +224,7 @@ export function useAlertEngine(
       {
         sendPush: sendBrowserPushNotification,
         startSiren: (tone, volume, durationMs) => {
-          sirenAudio.start(tone, volume, durationMs);
+          return sirenAudio.start(tone, volume, durationMs);
         },
         onToast: setToastNotice,
         onAppendLog: (item) => {
@@ -179,7 +237,11 @@ export function useAlertEngine(
 
   const handleRequestPush = useCallback(async () => {
     await sirenAudio.unlockAudio();
-    if (pushPermission === 'granted') {
+    const currentPerm = getNotificationPermissionState();
+    if (currentPerm !== pushPermission) {
+      setPushPermission(currentPerm);
+    }
+    if (currentPerm === 'granted') {
       const nextEnabled = !prefs.pushEnabled;
       updatePrefs({ ...prefs, pushEnabled: nextEnabled });
       setToastNotice({
@@ -200,7 +262,8 @@ export function useAlertEngine(
         'AlertaPy · Avisos en Pantalla Activados',
         'Recibirás avisos en pantalla con la app abierta para tormentas, raudales, ráfagas fuertes y riesgos estimados de tornado y electrocución.',
         'alertapy-welcome',
-        selectedDeptId
+        selectedDeptId,
+        'normal'
       );
       setToastNotice({
         title: 'Avisos en Pantalla Activados',
@@ -212,6 +275,8 @@ export function useAlertEngine(
 
   const handleSendTestPush = useCallback(async () => {
     await sirenAudio.unlockAudio();
+    const currentPerm = getNotificationPermissionState();
+    setPushPermission(currentPerm);
     const target =
       departments.find((d) => d.department.id === selectedDeptId) ?? departments[0];
     const deptId = target?.department.id ?? 'asuncion';
@@ -219,9 +284,10 @@ export function useAlertEngine(
     const title = `[PRUEBA] AlertaPy · ${deptName}`;
     const body =
       'Ráfagas de 82 km/h y riesgo estimado alto de electrocución por cables caídos en raudales. Aléjese de postes y agua acumulada (ANDE 160).';
-    const sent = prefs.pushEnabled
-      ? await sendBrowserPushNotification(title, body, 'alertapy-test', deptId)
-      : false;
+    const sent =
+      prefs.pushEnabled && currentPerm === 'granted'
+        ? await sendBrowserPushNotification(title, body, 'alertapy-test', deptId, 'peligro')
+        : false;
     setToastNotice({
       title: sent ? 'Aviso enviado al sistema' : 'Aviso en pantalla (notificaciones desactivadas o sin permiso)',
       body,
@@ -257,20 +323,23 @@ export function useAlertEngine(
       soundSiren: boolean;
     }): Promise<boolean> => {
       await sirenAudio.unlockAudio();
+      const currentPerm = getNotificationPermissionState();
+      setPushPermission(currentPerm);
       let sent = false;
-      if (prefs.pushEnabled && pushPermission === 'granted') {
+      if (prefs.pushEnabled && currentPerm === 'granted') {
         sent = await sendBrowserPushNotification(
           params.title,
           params.body,
           `alarm-dispatch-${Date.now()}`,
-          params.targetId !== 'all' ? params.targetId : undefined
+          params.targetId !== 'all' ? params.targetId : undefined,
+          params.severity
         );
       }
 
-      const sirenWillSound = params.soundSiren && prefs.sirenEnabled;
-      if (sirenWillSound) {
+      let sirenStarted = false;
+      if (params.soundSiren && prefs.sirenEnabled) {
         lastManualSirenAtRef.current = Date.now();
-        sirenAudio.start(prefs.sirenTone, prefs.sirenVolume, 25000);
+        sirenStarted = await sirenAudio.start(prefs.sirenTone, prefs.sirenVolume, 25000, { force: true });
       }
 
       const logItem: AlertLogItem = {
@@ -283,18 +352,18 @@ export function useAlertEngine(
         body: params.body,
         hazards: [params.hazardType],
         pushDispatched: sent,
-        sirenTriggered: sirenWillSound,
+        sirenTriggered: sirenStarted,
       };
 
       setAlertLog((prev) => [logItem, ...prev].slice(0, MAX_LOG_ENTRIES));
       setToastNotice({
         title: `Alarma Probada: ${params.title}`,
-        body: `Registrada en este dispositivo para ${params.targetName} con severidad ${params.severity.toUpperCase()}${sirenWillSound ? ' y sirena activa' : ''}.`,
+        body: `Registrada en este dispositivo para ${params.targetName} con severidad ${params.severity.toUpperCase()}${sirenStarted ? ' y sirena activa' : ''}.`,
         severity: params.severity,
       });
       return true;
     },
-    [prefs.pushEnabled, prefs.sirenEnabled, prefs.sirenTone, prefs.sirenVolume, pushPermission]
+    [prefs.pushEnabled, prefs.sirenEnabled, prefs.sirenTone, prefs.sirenVolume]
   );
 
   const handleToggleSiren = useCallback(async () => {
@@ -302,9 +371,29 @@ export function useAlertEngine(
       sirenAudio.stop();
     } else {
       await sirenAudio.unlockAudio();
-      sirenAudio.start(prefs.sirenTone, prefs.sirenVolume, 20000);
+      await sirenAudio.start(prefs.sirenTone, prefs.sirenVolume, 20000, { force: true });
     }
   }, [sirenPlaying, prefs.sirenTone, prefs.sirenVolume]);
+
+  const handleToggleBackgroundPush = useCallback(async () => {
+    const result =
+      backgroundPushStatus === 'subscribed'
+        ? await unsubscribeBackgroundPush()
+        : await subscribeBackgroundPush(prefs.monitoredDepartmentIds);
+    const refreshed = await getBackgroundPushStatus();
+    setBackgroundPushStatus(refreshed);
+    setPushPermission(getNotificationPermissionState());
+    setToastNotice({
+      title:
+        result.status === 'subscribed'
+          ? 'Web Push en segundo plano activo'
+          : result.ok
+          ? 'Web Push desactivado'
+          : 'Aviso de Web Push',
+      body: result.message,
+      severity: result.ok ? 'normal' : 'precaucion',
+    });
+  }, [backgroundPushStatus, prefs.monitoredDepartmentIds]);
 
   const resetSimCooldowns = useCallback((_scenario: SimulationScenario) => {
     simTracksRef.current = {};
@@ -321,12 +410,14 @@ export function useAlertEngine(
     sirenPlaying,
     sirenBlocked,
     pushPermission,
+    backgroundPushStatus,
     alertLog,
     toastNotice,
     setToastNotice,
     clearAlertLog: () => setAlertLog([]),
     handleRequestPush,
     handleSendTestPush,
+    handleToggleBackgroundPush,
     handleDispatchAlarm,
     handleToggleSiren,
     resetSimCooldowns,

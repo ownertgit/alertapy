@@ -116,6 +116,13 @@ export function parseOpenMeteoItem(
       precipProb: parseNullableNumber(hourly.precipitation_probability?.[idx]),
       windGusts: parseNullableNumber(hourly.wind_gusts_10m?.[idx]),
       cape: parseNullableNumber(hourly.cape?.[idx]),
+      liftedIndex: parseNullableNumber(hourly.lifted_index?.[idx]),
+      convectiveInhibition: parseNullableNumber(hourly.convective_inhibition?.[idx]),
+      windShear850To500Kmh: (() => {
+        const w850 = parseNullableNumber(hourly.wind_speed_850hPa?.[idx]);
+        const w500 = parseNullableNumber(hourly.wind_speed_500hPa?.[idx]);
+        return w850 !== null && w500 !== null ? Number(Math.abs(w500 - w850).toFixed(1)) : null;
+      })(),
       uvIndex: parseNullableNumber(hourly.uv_index?.[idx] ?? current.uv_index),
       visibilityKm: visMeters !== null ? Math.max(0.05, visMeters / 1000) : null,
       weatherCode: parseNullableNumber(hourly.weather_code?.[idx] ?? current.weather_code),
@@ -352,6 +359,9 @@ export function parseOpenMeteoItem(
       windGusts: currentWindGusts,
       windDirection: parseNullableNumber(current.wind_direction_10m),
       cape: currentCape,
+      liftedIndex: currentHourPt?.liftedIndex ?? null,
+      convectiveInhibition: currentHourPt?.convectiveInhibition ?? null,
+      windShear850To500Kmh: currentHourPt?.windShear850To500Kmh ?? null,
       uvIndex: parseNullableNumber(current.uv_index ?? hourly.uv_index?.[currentHourIdx]),
       visibilityKm: currentVisMeters !== null ? Math.max(0.05, currentVisMeters / 1000) : null,
       usAqi: aqAvailable ? parseNullableNumber(aqCurrent.us_aqi) : null,

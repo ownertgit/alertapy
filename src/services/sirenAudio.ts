@@ -70,6 +70,10 @@ class SirenAudioEngine {
     return this.active;
   }
 
+  private needsResume(state: AudioContextState): boolean {
+    return state === 'suspended' || (state as string) === 'interrupted';
+  }
+
   /**
    * Must be called inside a direct user gesture (click/tap) to create or resume AudioContext
    */
@@ -84,7 +88,7 @@ class SirenAudioEngine {
         this.ctx = new AudioCtx();
       }
 
-      if (this.ctx.state === 'suspended') {
+      if (this.needsResume(this.ctx.state)) {
         await this.ctx.resume();
       }
 
@@ -100,38 +104,39 @@ class SirenAudioEngine {
   async start(
     tone: UserAlertPreferences['sirenTone'] = 'defensa_civil',
     volume = 0.7,
-    durationMs = 25000
-  ) {
+    durationMs = 25000,
+    options?: { force?: boolean }
+  ): Promise<boolean> {
     this.stop();
 
-    if (!this.isAudioEnabled()) {
-      return;
+    if (!options?.force && !this.isAudioEnabled()) {
+      return false;
     }
 
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) return false;
 
     if (!this.ctx || this.ctx.state === 'closed') {
       try {
         this.ctx = new AudioCtx();
       } catch {
         this.setBlocked(true);
-        return;
+        return false;
       }
     }
 
-    if (this.ctx.state === 'suspended') {
+    if (this.needsResume(this.ctx.state)) {
       try {
         await this.ctx.resume();
-        if (this.ctx.state === 'suspended') {
+        if (this.ctx.state !== 'running') {
           this.setBlocked(true);
-          return;
+          return false;
         }
       } catch {
         this.setBlocked(true);
-        return;
+        return false;
       }
     }
 
@@ -139,15 +144,27 @@ class SirenAudioEngine {
     const ctx = this.ctx;
 
     const masterGain = ctx.createGain();
-    const clampedVol = Math.max(0.05, Math.min(1, volume)) * 0.35;
+    const clampedVol = Math.max(0.05, Math.min(1, volume)) * 0.85;
     masterGain.gain.setValueAtTime(clampedVol, ctx.currentTime);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2200, ctx.currentTime);
+    filter.frequency.setValueAtTime(2400, ctx.currentTime);
 
-    filter.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    const compressor = ctx.createDynamicsCompressor ? ctx.createDynamicsCompressor() : null;
+    if (compressor) {
+      compressor.threshold.setValueAtTime(-6, ctx.currentTime);
+      compressor.knee.setValueAtTime(6, ctx.currentTime);
+      compressor.ratio.setValueAtTime(12, ctx.currentTime);
+      compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+      compressor.release.setValueAtTime(0.12, ctx.currentTime);
+      filter.connect(masterGain);
+      masterGain.connect(compressor);
+      compressor.connect(ctx.destination);
+    } else {
+      filter.connect(masterGain);
+      masterGain.connect(ctx.destination);
+    }
 
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
@@ -228,6 +245,8 @@ class SirenAudioEngine {
         this.stop();
       }, durationMs);
     }
+
+    return true;
   }
 
   stop() {

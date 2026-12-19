@@ -5,14 +5,24 @@ on:
     branches:
       - main
       - feat/radar-pro
+      - fix/auditoria-2026-12
   pull_request:
     branches:
       - main
       - feat/radar-pro
+      - fix/auditoria-2026-12
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,17 +30,23 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Lint and typecheck
         run: npm run lint
 
-      - name: Run unit tests
+      - name: Run unit and integration tests
         run: npm test
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Check radar bundle budget
+        run: node -e "const fs=require('node:fs'),p=require('node:path');const dir='dist/assets';const f=fs.readdirSync(dir).find(n=>/^ParaguayRadarMap-.*\.js$/.test(n));if(!f)throw new Error('Missing ParaguayRadarMap chunk');const kb=fs.statSync(p.join(dir,f)).size/1024;console.log(f+': '+kb.toFixed(1)+' kB');if(kb>150)throw new Error('ParaguayRadarMap chunk exceeded 150 kB budget: '+kb.toFixed(1)+' kB')"

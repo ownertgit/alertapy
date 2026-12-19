@@ -16,12 +16,18 @@ export interface AlertEngineCycleInput {
 }
 
 export interface AlertEngineCycleEffects {
-  sendPush: (title: string, body: string, tag: string, departmentId?: string) => Promise<boolean>;
+  sendPush: (
+    title: string,
+    body: string,
+    tag: string,
+    departmentId?: string,
+    severity?: DepartmentWeather['overallSeverity']
+  ) => Promise<boolean>;
   startSiren: (
     tone: UserAlertPreferences['sirenTone'],
     volume: number,
     durationMs: number
-  ) => void;
+  ) => boolean | Promise<boolean> | void;
   onToast: (notice: ToastNotice) => void;
   onAppendLog: (item: AlertLogItem) => void;
   saveTracks: (tracks: AlertTrackMap) => void;
@@ -132,14 +138,21 @@ export async function processAlertEngineCycle(
       const timeLabel = formatParaguayTime(now, { includeSeconds: true });
 
       const dispatchNotification = decision.shouldDispatchPush
-        ? effects.sendPush(msg.title, msg.body, `alertapy-${deptId}`, deptId)
+        ? effects.sendPush(msg.title, msg.body, `alertapy-${deptId}`, deptId, deptWeather.overallSeverity)
         : Promise.resolve(false);
 
-      const willSoundSiren =
+      const shouldTrySiren =
         decision.shouldDispatchSiren && now - lastManualSirenAt > 1500;
 
+      const sirenOutcome: Promise<boolean> = shouldTrySiren
+        ? Promise.resolve(effects.startSiren(prefs.sirenTone, prefs.sirenVolume, 20000)).then(
+            (res) => (typeof res === 'boolean' ? res : true),
+            () => false
+          )
+        : Promise.resolve(false);
+
       pendingPromises.push(
-        dispatchNotification.then((sent) => {
+        Promise.all([dispatchNotification, sirenOutcome]).then(([sent, sirenActuallyStarted]) => {
           effects.onAppendLog({
             id: `${deptId}-${deptWeather.overallSeverity}-${now}`,
             timestamp: timeLabel,
@@ -150,7 +163,7 @@ export async function processAlertEngineCycle(
             body: msg.body,
             hazards: msg.matchedHazards,
             pushDispatched: sent,
-            sirenTriggered: willSoundSiren,
+            sirenTriggered: sirenActuallyStarted,
           });
         })
       );
@@ -161,10 +174,6 @@ export async function processAlertEngineCycle(
         body: msg.body,
         severity: deptWeather.overallSeverity,
       });
-
-      if (willSoundSiren) {
-        effects.startSiren(prefs.sirenTone, prefs.sirenVolume, 20000);
-      }
     }
 
     const advKey = `adv:${deptId}`;
@@ -211,7 +220,13 @@ export async function processAlertEngineCycle(
     if (advWarning && advDecision.shouldDispatchToast) {
       const timeLabel = formatParaguayTime(now, { includeSeconds: true });
       const dispatchAdvNotification = advDecision.shouldDispatchPush
-        ? effects.sendPush(advWarning.title, advWarning.body, `alertapy-adv-${deptId}`, deptId)
+        ? effects.sendPush(
+            advWarning.title,
+            advWarning.body,
+            `alertapy-adv-${deptId}`,
+            deptId,
+            advWarning.severity
+          )
         : Promise.resolve(false);
 
       pendingPromises.push(

@@ -13,10 +13,14 @@ import type { AlertLogItem } from '../services/pushService';
 import { SirenAndAlertsHistoryPanel } from './SirenAndAlertsHistoryPanel';
 import { AlertThresholdsSection } from './AlertThresholdsSection';
 
+import type { BackgroundPushStatus } from '../services/webPushClient';
+
 interface NotificationSettingsPanelProps {
   prefs: UserAlertPreferences;
   onUpdatePrefs: (next: UserAlertPreferences) => void;
   pushPermission: NotificationPermission | 'unsupported';
+  backgroundPushStatus?: BackgroundPushStatus;
+  onToggleBackgroundPush?: () => void;
   onRequestPush: () => void;
   onSendTestPush: () => void;
   sirenPlaying: boolean;
@@ -34,6 +38,8 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
   prefs,
   onUpdatePrefs,
   pushPermission,
+  backgroundPushStatus = 'unconfigured',
+  onToggleBackgroundPush,
   onRequestPush,
   onSendTestPush,
   sirenPlaying,
@@ -90,15 +96,15 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
           </section>
         )}
 
-        {/* In-App Notification Mode Status */}
-        <section className="rounded-xl border border-slate-800 bg-[#0B111C] p-5 sm:p-6">
+        {/* In-App & Background Push Status */}
+        <section className="rounded-xl border border-slate-800 bg-[#0B111C] p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1">
               <h2 className="text-base font-semibold text-slate-100">
                 Avisos en Pantalla (Modo In-App)
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                AlertaPy opera en modo cliente puro (sin servidor backend). Los avisos se muestran en pantalla mientras la aplicación esté abierta y con la sirena activa.
+                Los avisos del sistema incluyen ícono monocromático para Android, vibración escalada por severidad y acciones rápidas. La sirena de síntesis local suena mientras la app esté abierta.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -122,6 +128,42 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
                 Probar
               </button>
             </div>
+          </div>
+
+          <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-xs font-semibold text-amber-200">
+                  Alertas en Segundo Plano (App Cerrada)
+                </h3>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {backgroundPushStatus === 'subscribed'
+                    ? 'Suscripción Web Push activa: recibirás avisos del sistema con la app cerrada usando el tono de notificación del dispositivo.'
+                    : backgroundPushStatus === 'unsubscribed'
+                    ? 'Servidor Web Push disponible. Activa la suscripción para recibir avisos con la app cerrada.'
+                    : backgroundPushStatus === 'unsupported'
+                    ? 'Este navegador no soporta Web Push en segundo plano.'
+                    : 'En modo cliente puro (sin servidor VAPID configurado), las notificaciones no llegan con la app cerrada. El Service Worker ya está listo para Web Push real.'}
+                </p>
+              </div>
+              {onToggleBackgroundPush &&
+                (backgroundPushStatus === 'subscribed' || backgroundPushStatus === 'unsubscribed') && (
+                  <button
+                    type="button"
+                    onClick={onToggleBackgroundPush}
+                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      backgroundPushStatus === 'subscribed'
+                        ? 'border border-amber-400/50 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25'
+                        : 'bg-amber-600 text-white hover:bg-amber-500'
+                    }`}
+                  >
+                    {backgroundPushStatus === 'subscribed' ? 'Desactivar Push' : 'Activar Push'}
+                  </button>
+                )}
+            </div>
+            <p className="text-[11px] text-amber-100/80 leading-relaxed">
+              Limitación de Android e iOS: ninguna PWA web puede hacer sonar una sirena continua con la pantalla bloqueada o la app cerrada. Para sirena tipo alarma en segundo plano se requiere app nativa (ej. Capacitor + FCM).
+            </p>
           </div>
         </section>
 

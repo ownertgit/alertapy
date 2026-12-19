@@ -1,8 +1,9 @@
 import React from 'react';
 import { Bell, Download, FileText, Radio, RefreshCw, Volume2, VolumeX } from 'lucide-react';
 import type { SimulationScenario } from '../services/weatherService';
+import type { AppTab } from '../lib/appNavigation';
 
-export type AppTab = 'radar' | 'alertas' | 'protocolos' | 'notificaciones';
+export type { AppTab };
 
 interface AppHeaderProps {
   activeTab: AppTab;
@@ -85,7 +86,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           <button
             type="button"
             onClick={() => onSelectTab('radar')}
-            className="font-display text-lg font-extrabold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg font-extrabold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             AlertaPy
           </button>
@@ -125,7 +126,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                       document.getElementById(`tab-${next.id}`)?.focus();
                     }
                   }}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                  className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-t ${
                     selected
                       ? 'border-cyan-400 text-slate-50'
                       : 'border-transparent text-slate-400 hover:text-slate-100'

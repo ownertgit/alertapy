@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Radar, SlidersHorizontal, Zap } from 'lucide-react';
 import { PARAGUAY_DEPARTMENTS } from './data/paraguayRegions';
+import { parseAppNavUrlState, serializeAppNavUrlState } from './lib/appNavigation';
 import type { SimulationScenario } from './services/weatherService';
 import { SEVERITY_RANK } from './lib/severity';
 import { sirenAudio } from './services/sirenAudio';
@@ -23,12 +24,20 @@ import { InstallGuideModal } from './components/InstallGuideModal';
 
 const ParaguayRadarMap = lazy(() => import('./components/ParaguayRadarMap'));
 
+const VALID_DEPT_IDS = PARAGUAY_DEPARTMENTS.map((d) => d.id);
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('radar');
-  const [selectedDeptId, setSelectedDeptId] = useState<string>(() => {
-    const param = new URLSearchParams(window.location.search).get('dept');
-    return param && PARAGUAY_DEPARTMENTS.some((d) => d.id === param) ? param : 'asuncion';
-  });
+  const initialNav = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? parseAppNavUrlState(window.location.search, VALID_DEPT_IDS)
+        : { tab: 'radar' as AppTab, deptId: 'asuncion' },
+    []
+  );
+  const [activeTab, setActiveTab] = useState<AppTab>(initialNav.tab);
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(initialNav.deptId);
+  const isPopStateRef = useRef<boolean>(false);
+  const hasMountedNavRef = useRef<boolean>(false);
   const [forecastHourOffset, setForecastHourOffset] = useState<number>(0);
   const [isAlarmModalOpen, setIsAlarmModalOpen] = useState<boolean>(false);
   const [alarmTargetDeptId, setAlarmTargetDeptId] = useState<string>('all');
@@ -47,6 +56,8 @@ export function App() {
     retryRadar,
     customPoint,
     loadingPoint,
+    pointError,
+    clearPointError,
     loading,
     errorMsg,
     lastUpdated,
@@ -68,12 +79,14 @@ export function App() {
     sirenPlaying,
     sirenBlocked,
     pushPermission,
+    backgroundPushStatus,
     alertLog,
     toastNotice,
     setToastNotice,
     clearAlertLog,
     handleRequestPush,
     handleSendTestPush,
+    handleToggleBackgroundPush,
     handleDispatchAlarm,
     handleToggleSiren,
     resetSimCooldowns,
@@ -96,18 +109,66 @@ export function App() {
     [clearCustomPoint]
   );
 
+  // Sincronización bidireccional de ?tab=&dept= con el historial del navegador (P2)
   useEffect(() => {
-    const applyDeptFromNotification = (deptId: unknown) => {
-      if (typeof deptId !== 'string') return;
-      if (!PARAGUAY_DEPARTMENTS.some((d) => d.id === deptId)) return;
-      handleSelectDepartment(deptId);
-      setActiveTab('radar');
+    const nextSearch = serializeAppNavUrlState(window.location.search, {
+      tab: activeTab,
+      deptId: selectedDeptId,
+    });
+    if (!hasMountedNavRef.current) {
+      hasMountedNavRef.current = true;
+      if (nextSearch !== window.location.search) {
+        window.history.replaceState(
+          { tab: activeTab, deptId: selectedDeptId },
+          '',
+          `${window.location.pathname}${nextSearch}${window.location.hash}`
+        );
+      }
+      return;
+    }
+    if (isPopStateRef.current) {
+      isPopStateRef.current = false;
+      return;
+    }
+    if (nextSearch !== window.location.search) {
+      window.history.pushState(
+        { tab: activeTab, deptId: selectedDeptId },
+        '',
+        `${window.location.pathname}${nextSearch}${window.location.hash}`
+      );
+    }
+  }, [activeTab, selectedDeptId]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseAppNavUrlState(window.location.search, VALID_DEPT_IDS);
+      isPopStateRef.current = true;
+      clearCustomPoint();
+      setActiveTab(next.tab);
+      setSelectedDeptId(next.deptId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [clearCustomPoint]);
+
+  useEffect(() => {
+    const applyDeptFromNotification = (deptId: unknown, tab?: unknown) => {
+      const nextTab: AppTab = tab === 'protocolos' ? 'protocolos' : 'radar';
+      if (typeof deptId === 'string' && PARAGUAY_DEPARTMENTS.some((d) => d.id === deptId)) {
+        handleSelectDepartment(deptId);
+      } else if (nextTab !== 'protocolos') {
+        return;
+      }
+      setActiveTab(nextTab);
     };
     const onSwMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'SELECT_DEPARTMENT') applyDeptFromNotification(event.data.departmentId);
+      if (event.data?.type === 'SELECT_DEPARTMENT') {
+        applyDeptFromNotification(event.data.departmentId, event.data.tab);
+      }
     };
     const onCustomSelect = (event: Event) => {
-      applyDeptFromNotification((event as CustomEvent<{ departmentId?: string }>).detail?.departmentId);
+      const detail = (event as CustomEvent<{ departmentId?: string; tab?: string }>).detail;
+      applyDeptFromNotification(detail?.departmentId, detail?.tab);
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
     window.addEventListener('alertapy:select-department', onCustomSelect);
@@ -222,6 +283,8 @@ export function App() {
           onCloseToast={() => setToastNotice(null)}
           errorMsg={errorMsg}
           onRetry={() => loadLiveTelemetry(true)}
+          pointError={pointError}
+          onDismissPointError={clearPointError}
         />
 
         <WorkspaceRibbon
@@ -248,14 +311,16 @@ export function App() {
             <div className="lg:col-span-4 min-w-0 h-[380px] sm:h-[480px] rounded-xl border border-slate-800 bg-[#0B111C] animate-pulse motion-reduce:animate-none" />
           </div>
         ) : (
-          <div
-            role="tabpanel"
-            id={`panel-${activeTab}`}
-            aria-labelledby={`tab-${activeTab}`}
-            className="min-w-0"
-          >
-            {activeTab === 'radar' && selectedDept && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="min-w-0">
+            {selectedDept && (
+              <div
+                role="tabpanel"
+                id="panel-radar"
+                aria-labelledby="tab-radar"
+                hidden={activeTab !== 'radar'}
+                aria-hidden={activeTab !== 'radar'}
+                className={activeTab === 'radar' ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start' : 'hidden'}
+              >
                 <div className="lg:col-span-8 min-w-0 space-y-6">
                   <Suspense fallback={<RadarSkeleton />}>
                     <ParaguayRadarMap
@@ -276,6 +341,7 @@ export function App() {
                       aqiThreshold={prefs.aqiThreshold}
                       forecastHourOffset={forecastHourOffset}
                       onForecastHourChange={setForecastHourOffset}
+                      isVisible={activeTab === 'radar'}
                     />
                   </Suspense>
 
@@ -307,39 +373,50 @@ export function App() {
               </div>
             )}
 
-            {activeTab === 'alertas' && (
-              <AlertsTableView
-                departments={departments}
-                sortedDepartments={sortedDepartments}
-                upcomingRiskByDept={upcomingRiskByDept}
-                onSelectDepartmentAndViewRadar={(id) => {
-                  handleSelectDepartment(id);
-                  setActiveTab('radar');
-                }}
-              />
-            )}
+            {activeTab !== 'radar' && (
+              <div
+                role="tabpanel"
+                id={`panel-${activeTab}`}
+                aria-labelledby={`tab-${activeTab}`}
+                className="min-w-0"
+              >
+                {activeTab === 'alertas' && (
+                  <AlertsTableView
+                    departments={departments}
+                    sortedDepartments={sortedDepartments}
+                    upcomingRiskByDept={upcomingRiskByDept}
+                    onSelectDepartmentAndViewRadar={(id) => {
+                      handleSelectDepartment(id);
+                      setActiveTab('radar');
+                    }}
+                  />
+                )}
 
-            {activeTab === 'protocolos' && (
-              <SafetyProtocolsView onOpenRiskAudit={() => setIsRiskAuditModalOpen(true)} />
-            )}
+                {activeTab === 'protocolos' && (
+                  <SafetyProtocolsView onOpenRiskAudit={() => setIsRiskAuditModalOpen(true)} />
+                )}
 
-            {activeTab === 'notificaciones' && (
-              <NotificationSettingsPanel
-                prefs={prefs}
-                onUpdatePrefs={updatePreferences}
-                pushPermission={pushPermission}
-                onRequestPush={handleRequestPush}
-                onSendTestPush={handleSendTestPush}
-                onOpenAlarmDispatch={() => handleOpenAlarmDispatch('all')}
-                onOpenRiskAudit={() => setIsRiskAuditModalOpen(true)}
-                sirenPlaying={sirenPlaying}
-                onToggleTestSiren={handleToggleSiren}
-                alertLog={alertLog}
-                onClearLog={clearAlertLog}
-                isPWAInstalled={isInstalled}
-                canDirectInstall={isInstallable}
-                onTriggerInstall={handleTriggerInstall}
-              />
+                {activeTab === 'notificaciones' && (
+                  <NotificationSettingsPanel
+                    prefs={prefs}
+                    onUpdatePrefs={updatePreferences}
+                    pushPermission={pushPermission}
+                    backgroundPushStatus={backgroundPushStatus}
+                    onToggleBackgroundPush={handleToggleBackgroundPush}
+                    onRequestPush={handleRequestPush}
+                    onSendTestPush={handleSendTestPush}
+                    onOpenAlarmDispatch={() => handleOpenAlarmDispatch('all')}
+                    onOpenRiskAudit={() => setIsRiskAuditModalOpen(true)}
+                    sirenPlaying={sirenPlaying}
+                    onToggleTestSiren={handleToggleSiren}
+                    alertLog={alertLog}
+                    onClearLog={clearAlertLog}
+                    isPWAInstalled={isInstalled}
+                    canDirectInstall={isInstallable}
+                    onTriggerInstall={handleTriggerInstall}
+                  />
+                )}
+              </div>
             )}
           </div>
         )}

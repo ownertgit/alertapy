@@ -11,9 +11,10 @@ Aplicación web progresiva (PWA) de monitoreo meteorológico en tiempo real, rad
 - **Mampara de Radar Satelital GOES-19:** Observación satelital infrarroja (Banda 13, 10.3 µm), estimación de tasa de lluvia (`NOAA-ERR`), realce térmico y densidad de rayos en tiempo real (`GLM`) cortesía de SSEC RealEarth (Universidad de Wisconsin-Madison).
 - **Mosaico Doppler Regional RainViewer:** Ecos de radar con esquema Universal Blue y calibración estricta con máscara de cobertura para advertir visualmente la falta de radares en el Chaco occidental.
 - **Zonas Estimadas de Modelo Numérico (+12h):** Proyección con trama diagonal texturada claramente diferenciada de los datos observados en vivo.
-- **Herramientas de Análisis Pro:** Escalas cuantitativas (`mm/h`, `dBZ`, `°C` de tope nuboso), regla de medición de distancia con rumbo cardinal, panel de opacidad por capa, paleta accesible para daltonismo (Okabe-Ito / Plasma) y sincronización de estado en URL (`?lat=&lon=&z=&layer=&t=`).
-- **Rendimiento Optimizado:** Cálculo de grilla interpolada delegado a Web Worker con memoria caché LRU (0 ms en cuadros ya visitados) y chunk principal de radar `≤ 125 kB` a 60 fps continuos.
-- **Operación 100 % Cliente Puro (PWA Offline):** Sin servidor backend intermedio ni almacenamiento de datos privados en la nube; funcionamiento autónomo con Service Worker y almacenamiento local (`localStorage`).
+- **Herramientas de Análisis Pro:** Escalas cuantitativas (`mm/h`, `dBZ`, `°C` de tope nuboso), regla de medición de distancia con rumbo cardinal, panel de opacidad por capa, paleta accesible para daltonismo (Okabe-Ito / Plasma) y sincronización de estado en URL (`?tab=&dept=&lat=&lon=&z=&layer=&t=`).
+- **Seguridad y Frescura Operativa:** Pausa automática de sirena, notificaciones y avisos en pantalla cuando los datos meteorológicos superan 45 min de antigüedad o provienen de caché obsoleta; radar RainViewer desacoplado del límite 429 de Open-Meteo.
+- **Rendimiento Optimizado:** Cálculo de grilla interpolada delegado a Web Worker con memoria caché LRU (0 ms en cuadros ya visitados), mapa persistente entre pestañas y chunk principal de radar `≤ 125 kB` a 60 fps continuos.
+- **Operación 100 % Cliente Puro (PWA Offline):** Sin servidor backend intermedio ni almacenamiento de datos privados en la nube; funcionamiento autónomo con Service Worker (cachés separadas para datos JSON y tiles) y almacenamiento local (`IndexedDB` / `localStorage`).
 
 ---
 
@@ -35,7 +36,7 @@ Aplicación web progresiva (PWA) de monitoreo meteorológico en tiempo real, rad
 
 ## Límites de Cuota y Uso Comunitario
 
-- **Open-Meteo:** Plan público comunitario con límites por IP (`600 consultas/min`, `5 000/h`, `10 000/día`). En caso de HTTP 429, la aplicación activa automáticamente el temporizador de espera y sirve datos cacheados.
+- **Open-Meteo:** Plan público comunitario con límites por IP (`600 consultas/min`, `5 000/h`, `10 000/día`). En caso de HTTP 429, la aplicación activa automáticamente el temporizador de espera (`Retry-After` hasta 1 h) y sirve datos cacheados sin disparar alertas con datos vencidos.
 - **SSEC RealEarth:** Uso educativo y no comercial con cuota de píxeles (~500–1000 MP/24h) y cadencia de actualización satelital cada 10 minutos.
 - **RainViewer:** Límite público de `100 peticiones/IP/min` con ventana móvil de 2 horas.
 
@@ -43,7 +44,7 @@ Aplicación web progresiva (PWA) de monitoreo meteorológico en tiempo real, rad
 
 ## Desarrollo Local
 
-Requisitos: Node.js 22+ y npm.
+Requisitos: Node.js 22+ (ver `.nvmrc`) y npm.
 
 ```bash
 # Instalar dependencias
@@ -69,7 +70,7 @@ VITE_ALLOW_SIMULATION="false"
 - `npm run dev` — Inicia el servidor de desarrollo Vite en el puerto 3000.
 - `npm run build` — Compila la aplicación, genera los chunks optimizados en `dist/` y estampa el hash del Service Worker.
 - `npm run lint` — Ejecuta verificación estricta de TypeScript (`tsc --noEmit`) y reglas de ESLint.
-- `npm test` — Ejecuta las 38 pruebas unitarias con el ejecutor nativo de Node.js (`node:test`).
+- `npm test` — Ejecuta las 74 pruebas unitarias y de integración con el ejecutor nativo de Node.js (`node:test`).
 - `npm run preview` — Sirve la versión compilada de producción localmente.
 
 ---

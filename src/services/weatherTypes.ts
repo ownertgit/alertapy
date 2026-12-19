@@ -33,6 +33,9 @@ export interface HourlyPoint {
   precipProb: number | null;
   windGusts: number | null;
   cape: number | null;
+  liftedIndex?: number | null;
+  convectiveInhibition?: number | null;
+  windShear850To500Kmh?: number | null;
   uvIndex: number | null;
   visibilityKm: number | null;
   weatherCode: number | null;
@@ -88,6 +91,9 @@ export interface DepartmentWeather {
   windGusts: number | null;
   windDirection: number | null;
   cape: number | null;
+  liftedIndex?: number | null;
+  convectiveInhibition?: number | null;
+  windShear850To500Kmh?: number | null;
   uvIndex: number | null;
   visibilityKm: number | null;
   usAqi: number | null;

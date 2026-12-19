@@ -99,6 +99,63 @@ describe('evaluateDepartmentHazards', () => {
     assert.equal(atThreshold.overallSeverity, 'peligro');
   });
 
+  it('P1-6: mantiene umbrales de viento estrictamente monótonos (warn < danger < extreme) en todo el rango 35..120 km/h', () => {
+    for (let threshold = 35; threshold <= 120; threshold += 5) {
+      const prefs = { ...DEFAULT_PREFERENCES, windGustThresholdKmh: threshold };
+
+      // 1 km/h por debajo de danger: debe ser alcanzable el nivel precaucion (nunca quedarse en normal)
+      const justBelowDanger = evaluateDepartmentHazards(
+        makeRawWeather({ windGusts: threshold - 1, weatherCode: 1, precipitation: 0 }),
+        prefs
+      );
+      const warnHazard = justBelowDanger.hazards.find((h) => h.type === 'rafagas');
+      assert.equal(
+        warnHazard?.severity,
+        'precaucion',
+        `Con umbral=${threshold}, ráfaga=${threshold - 1} debería ser 'precaucion' y fue '${warnHazard?.severity ?? 'normal'}'`
+      );
+
+      // Exactamente en danger: debe ser peligro
+      const atDanger = evaluateDepartmentHazards(
+        makeRawWeather({ windGusts: threshold, weatherCode: 1, precipitation: 0 }),
+        prefs
+      );
+      const dangerHazard = atDanger.hazards.find((h) => h.type === 'rafagas');
+      assert.equal(
+        dangerHazard?.severity,
+        'peligro',
+        `Con umbral=${threshold}, ráfaga=${threshold} debería ser 'peligro' y fue '${dangerHazard?.severity ?? 'normal'}'`
+      );
+
+      // Si threshold >= 115, 115 NO debe disparar extremo por debajo de danger
+      if (threshold > 115) {
+        const belowHighDanger = evaluateDepartmentHazards(
+          makeRawWeather({ windGusts: 115, weatherCode: 1, precipitation: 0 }),
+          prefs
+        );
+        const h115 = belowHighDanger.hazards.find((h) => h.type === 'rafagas');
+        assert.notEqual(
+          h115?.severity,
+          'extremo',
+          `Con umbral=${threshold}, ráfaga=115 no debe marcar 'extremo' antes de alcanzar danger`
+        );
+      }
+
+      // En extreme (max(85, threshold + 20)): debe ser extremo
+      const extremeVal = Math.max(85, threshold + 20);
+      const atExtreme = evaluateDepartmentHazards(
+        makeRawWeather({ windGusts: extremeVal, weatherCode: 1, precipitation: 0 }),
+        prefs
+      );
+      const extremeHazard = atExtreme.hazards.find((h) => h.type === 'rafagas');
+      assert.equal(
+        extremeHazard?.severity,
+        'extremo',
+        `Con umbral=${threshold}, ráfaga=${extremeVal} debería ser 'extremo' y fue '${extremeHazard?.severity ?? 'normal'}'`
+      );
+    }
+  });
+
   it('eleva riesgo estimado de electrocución extremo con lluvia intensa, ráfagas fuertes y tormenta', () => {
     const res = evaluateDepartmentHazards(
       makeRawWeather({
@@ -114,7 +171,7 @@ describe('evaluateDepartmentHazards', () => {
     assert.equal(res.hazards.some((h) => h.type === 'electrocucion' && h.severity === 'extremo'), true);
   });
 
-  it('detecta riesgo estimado de tornado extremo con CAPE alto, ráfagas >=80 y tormenta activa', () => {
+  it('P1-7: degrada riesgo estimado de tornado a Elevado/peligro cuando faltan variables en altura', () => {
     const res = evaluateDepartmentHazards(
       makeRawWeather({
         cape: 2600,
@@ -123,8 +180,63 @@ describe('evaluateDepartmentHazards', () => {
       }),
       DEFAULT_PREFERENCES
     );
+    assert.equal(res.tornadoPotentialLabel, 'Elevado');
+    const tornadoHazard = res.hazards.find((h) => h.type === 'tornado');
+    assert.ok(tornadoHazard);
+    assert.equal(tornadoHazard.severity, 'peligro');
+    assert.match(tornadoHazard.label, /estimado/i);
+    assert.match(tornadoHazard.summary, /resoluci[oó]n|estimado/i);
+    // La tormenta con granizo WMO 96 sigue marcando extremo por su propia regla
+    assert.equal(res.hazards.some((h) => h.type === 'tormenta' && h.severity === 'extremo'), true);
+  });
+
+  it('P1-7: eleva riesgo estimado de tornado a Extremo/extremo con corroboración fuerte en altura (LI, CIN y cizalladura)', () => {
+    const res = evaluateDepartmentHazards(
+      makeRawWeather({
+        cape: 2600,
+        windGusts: 88,
+        weatherCode: 96,
+        liftedIndex: -7,
+        convectiveInhibition: 40,
+        windShear850To500Kmh: 45,
+      }),
+      DEFAULT_PREFERENCES
+    );
     assert.equal(res.tornadoPotentialLabel, 'Extremo');
-    assert.equal(res.hazards.some((h) => h.type === 'tornado' && h.severity === 'extremo'), true);
+    const tornadoHazard = res.hazards.find((h) => h.type === 'tornado');
+    assert.ok(tornadoHazard);
+    assert.equal(tornadoHazard.severity, 'extremo');
+    assert.match(tornadoHazard.label, /estimado/i);
+  });
+
+  it('P1-7: evita Extremo cuando CIN inhibe la convección o la cizalladura 850-500 hPa es débil', () => {
+    const cappedRes = evaluateDepartmentHazards(
+      makeRawWeather({
+        cape: 2600,
+        windGusts: 88,
+        weatherCode: 96,
+        liftedIndex: -7,
+        convectiveInhibition: 180,
+        windShear850To500Kmh: 45,
+      }),
+      DEFAULT_PREFERENCES
+    );
+    assert.equal(cappedRes.tornadoPotentialLabel, 'Elevado');
+    assert.equal(cappedRes.hazards.find((h) => h.type === 'tornado')?.severity, 'peligro');
+
+    const lowShearRes = evaluateDepartmentHazards(
+      makeRawWeather({
+        cape: 2600,
+        windGusts: 88,
+        weatherCode: 96,
+        liftedIndex: -7,
+        convectiveInhibition: 40,
+        windShear850To500Kmh: 20,
+      }),
+      DEFAULT_PREFERENCES
+    );
+    assert.equal(lowShearRes.tornadoPotentialLabel, 'Elevado');
+    assert.equal(lowShearRes.hazards.find((h) => h.type === 'tornado')?.severity, 'peligro');
   });
 });
 

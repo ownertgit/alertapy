@@ -3,6 +3,31 @@ import { windFlowToCompass, type DepartmentWeather } from '../../services/weathe
 import { PARAGUAY_TZ_LABEL } from '../../lib/paraguayTime';
 import { SEVERITY_HEX_COLORS, SEVERITY_RANK, SEVERITY_TEXT } from '../../lib/severity';
 import type { RectBox, SatelliteMetricFocus } from './radarTypes';
+import {
+  syncDepartmentMarkerRegistry,
+  type MarkerLike,
+  type MarkerRegistry,
+} from './radarMarkerRegistry';
+
+interface LeafletMarkerEntry extends MarkerLike {
+  marker: L.Marker;
+  onActivate?: () => void;
+  tooltipText?: string | null;
+}
+
+export interface DepartmentMarkersCache {
+  coreMarkers: MarkerRegistry<LeafletMarkerEntry>;
+  labelMarkers: MarkerRegistry<LeafletMarkerEntry>;
+  stormCircles: Map<string, { circle: L.Circle; color: string }>;
+}
+
+export function createDepartmentMarkersCache(): DepartmentMarkersCache {
+  return {
+    coreMarkers: new Map(),
+    labelMarkers: new Map(),
+    stormCircles: new Map(),
+  };
+}
 
 const REGIONAL_HUBS = new Set([
   'asuncion',
@@ -61,13 +86,13 @@ export function buildPopupHtml(dw: DepartmentWeather, hourOffset: number): strin
       <div style="font-size:11px;color:#38BDF8;margin-bottom:4px;">${escapeHtml(timeTag)}</div>
       <div style="font-size:11px;color:#CBD5E1;line-height:1.45;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.85);border:1px solid rgba(51,65,85,0.7);">${escapeHtml(dw.departmentDescription)}</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;font-family:'JetBrains Mono',monospace;">
-        <div><span style="color:#64748B;">Temp / Sens. T.</span><br/><strong style="color:#F8FAFC;">${tempStr} (${stStr})</strong></div>
-        <div><span style="color:#64748B;">Viento (sopla a)</span><br/><strong style="color:#38BDF8;">${windStr} (${gustsStr})</strong></div>
-        <div><span style="color:#64748B;">Índice UV / Hum.</span><br/><strong style="color:${(dw.uvIndex ?? 0) >= 8 ? '#FB923C' : '#F8FAFC'};">${uvStr} · ${humStr}</strong></div>
-        <div><span style="color:#64748B;">Aire / PM2.5</span><br/><strong style="color:${(dw.usAqi ?? 0) >= 101 ? '#FB923C' : '#4ADE80'};">${aqiStr}${pm25Str}</strong></div>
-        <div><span style="color:#64748B;">Lluvia / Visib.</span><br/><strong style="color:#F8FAFC;">${rainStr} · ${visStr}</strong></div>
-        <div><span style="color:#64748B;">Presión / 3h</span><br/><strong style="color:#38BDF8;">${pressStr}${trendStr}</strong></div>
-        <div style="grid-column:span 2;"><span style="color:#64748B;">Riesgo estimado electrocución</span>: <strong style="color:${elecScore >= 50 ? '#F87171' : '#4ADE80'};">${escapeHtml(dw.electrocutionRiskLabel)} (${dw.electrocutionRiskScore !== null ? dw.electrocutionRiskScore + '/100' : 'S/D'})</strong></div>
+        <div><span style="color:#94A3B8;">Temp / Sens. T.</span><br/><strong style="color:#F8FAFC;">${tempStr} (${stStr})</strong></div>
+        <div><span style="color:#94A3B8;">Viento (sopla a)</span><br/><strong style="color:#38BDF8;">${windStr} (${gustsStr})</strong></div>
+        <div><span style="color:#94A3B8;">Índice UV / Hum.</span><br/><strong style="color:${(dw.uvIndex ?? 0) >= 8 ? '#FB923C' : '#F8FAFC'};">${uvStr} · ${humStr}</strong></div>
+        <div><span style="color:#94A3B8;">Aire / PM2.5</span><br/><strong style="color:${(dw.usAqi ?? 0) >= 101 ? '#FB923C' : '#4ADE80'};">${aqiStr}${pm25Str}</strong></div>
+        <div><span style="color:#94A3B8;">Lluvia / Visib.</span><br/><strong style="color:#F8FAFC;">${rainStr} · ${visStr}</strong></div>
+        <div><span style="color:#94A3B8;">Presión / 3h</span><br/><strong style="color:#38BDF8;">${pressStr}${trendStr}</strong></div>
+        <div style="grid-column:span 2;"><span style="color:#94A3B8;">Riesgo estimado electrocución</span>: <strong style="color:${elecScore >= 50 ? '#F87171' : '#4ADE80'};">${escapeHtml(dw.electrocutionRiskLabel)} (${dw.electrocutionRiskScore !== null ? dw.electrocutionRiskScore + '/100' : 'S/D'})</strong></div>
       </div>
     </div>
   `;
@@ -85,6 +110,7 @@ export interface RenderMarkersParams {
   hourOffset: number;
   onSelectDept: (id: string) => void;
   openPopup: (dw: DepartmentWeather, hourOffset: number, shouldPan: boolean) => void;
+  cache?: DepartmentMarkersCache;
 }
 
 export function renderDepartmentMarkers({
@@ -99,8 +125,11 @@ export function renderDepartmentMarkers({
   hourOffset,
   onSelectDept,
   openPopup,
+  cache,
 }: RenderMarkersParams): void {
-  group.clearLayers();
+  if (!cache) {
+    group.clearLayers();
+  }
   const zoom = map.getZoom();
   const container = map.getContainer();
   const mapW = container.clientWidth || 800;
@@ -111,23 +140,57 @@ export function renderDepartmentMarkers({
     { left: Math.max(0, mapW - 60), top: Math.max(0, mapH - 90), right: mapW, bottom: mapH },
   ];
 
+  const activeCircleIds = new Set<string>();
   if (metricFocus === 'ciclones_tornados' || metricFocus === 'resumen') {
     primaryStormCenters.forEach((center) => {
+      const id = center.department.id;
+      activeCircleIds.add(id);
       const isExtreme =
         (center.cycloneRiskScore ?? 0) >= 75 || center.tornadoPotentialLabel === 'Extremo';
       const ringColor = isExtreme ? '#EF4444' : '#FACC15';
 
-      L.circle([center.department.lat, center.department.lon], {
-        radius: 95000,
-        color: ringColor,
-        weight: 1.5,
-        dashArray: '6 5',
-        opacity: 0.72,
-        fillColor: ringColor,
-        fillOpacity: 0.05,
-        interactive: false,
-      }).addTo(group);
+      if (cache) {
+        const existing = cache.stormCircles.get(id);
+        if (existing) {
+          if (existing.color !== ringColor) {
+            existing.circle.setStyle({ color: ringColor, fillColor: ringColor });
+            existing.color = ringColor;
+          }
+          existing.circle.setLatLng([center.department.lat, center.department.lon]);
+        } else {
+          const circle = L.circle([center.department.lat, center.department.lon], {
+            radius: 95000,
+            color: ringColor,
+            weight: 1.5,
+            dashArray: '6 5',
+            opacity: 0.72,
+            fillColor: ringColor,
+            fillOpacity: 0.05,
+            interactive: false,
+          }).addTo(group);
+          cache.stormCircles.set(id, { circle, color: ringColor });
+        }
+      } else {
+        L.circle([center.department.lat, center.department.lon], {
+          radius: 95000,
+          color: ringColor,
+          weight: 1.5,
+          dashArray: '6 5',
+          opacity: 0.72,
+          fillColor: ringColor,
+          fillOpacity: 0.05,
+          interactive: false,
+        }).addTo(group);
+      }
     });
+  }
+  if (cache) {
+    for (const [id, entry] of cache.stormCircles.entries()) {
+      if (!activeCircleIds.has(id)) {
+        group.removeLayer(entry.circle);
+        cache.stormCircles.delete(id);
+      }
+    }
   }
 
   const stormCenterIds = new Set(primaryStormCenters.map((c) => c.department.id));
@@ -152,6 +215,26 @@ export function renderDepartmentMarkers({
   });
 
   const placedBoxes: RectBox[] = [...reservedBoxes];
+  const nextCoreItems: Array<{
+    id: string;
+    html: string;
+    lat: number;
+    lon: number;
+    ariaLabel: string;
+    tooltipText: string | null;
+    onActivate: () => void;
+  }> = [];
+  const nextLabelItems: Array<{
+    id: string;
+    html: string;
+    lat: number;
+    lon: number;
+    estWidth: number;
+    estHeight: number;
+    anchorX: number;
+    anchorY: number;
+    onActivate: () => void;
+  }> = [];
 
   prioritized.forEach((dw) => {
     const { department } = dw;
@@ -249,50 +332,27 @@ export function renderDepartmentMarkers({
         : '#38BDF8';
 
     const ariaLabel = `${department.name}: severidad ${SEVERITY_TEXT[dw.overallSeverity]}, ${metricText}`;
-    const coreMarker = L.marker([department.lat, department.lon], {
-      keyboard: false,
-      title: ariaLabel,
-      icon: L.divIcon({
-        className: 'bg-transparent border-0',
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
-        html: `<button type="button" aria-label="${escapeHtml(ariaLabel)}" style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;cursor:pointer;background:transparent;border:0;padding:0;">
+    const coreHtml = `<button type="button" aria-label="${escapeHtml(ariaLabel)}" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-full" style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;cursor:pointer;background:transparent;border:0;padding:0;">
           <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" style="position:absolute;inset:0;transform:rotate(${flowDeg}deg);filter:drop-shadow(0 1px 2px rgba(2,6,23,0.95));pointer-events:none;">
             <path d="M14 1.5 L17.6 8.5 L14.9 7.3 L14.9 14 L13.1 14 L13.1 7.3 L10.4 8.5 Z" fill="${arrowColor}" stroke="#020617" stroke-width="0.7" />
           </svg>
           <span style="position:relative;width:${dotSize}px;height:${dotSize}px;border-radius:${isRef ? '2.5px' : '9999px'};transform:${isRef ? 'rotate(45deg)' : 'none'};background:${color};border:${borderStyle};box-shadow:0 1px 4px rgba(0,0,0,0.9);"></span>
-        </button>`,
-      }),
-      interactive: true,
-    });
-
-    if (!showBadge) {
-      coreMarker.bindTooltip(`${department.name} · ${metricText}`, { direction: 'top', offset: [0, -10] });
-    }
-
+        </button>`;
+    const tooltipText = !showBadge ? `${department.name} · ${metricText}` : null;
     const activateMarker = () => {
       onSelectDept(department.id);
       openPopup(dw, hourOffset, true);
     };
 
-    coreMarker.on('click', (e) => {
-      L.DomEvent.stopPropagation(e);
-      activateMarker();
+    nextCoreItems.push({
+      id: department.id,
+      html: coreHtml,
+      lat: department.lat,
+      lon: department.lon,
+      ariaLabel,
+      tooltipText,
+      onActivate: activateMarker,
     });
-    coreMarker.on('add', () => {
-      const el = coreMarker.getElement();
-      const btn = el?.querySelector('button');
-      if (btn) {
-        btn.addEventListener('keydown', (ev: KeyboardEvent) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            ev.stopPropagation();
-            activateMarker();
-          }
-        });
-      }
-    });
-    coreMarker.addTo(group);
 
     if (chosenCandidate) {
       const badgeBg =
@@ -321,23 +381,214 @@ export function renderDepartmentMarkers({
         : `<span style="font-family:'DM Sans',sans-serif;font-size:11px;font-weight:600;color:#F8FAFC;">${escapeHtml(shortName)}</span>
            <span style="font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:700;color:${textColor};">${escapeHtml(metricText)}</span>`;
 
-      const labelMarker = L.marker([department.lat, department.lon], {
-        keyboard: false,
-        icon: L.divIcon({
-          className: 'bg-transparent border-0',
-          iconSize: [estWidth, estHeight],
-          iconAnchor: [chosenCandidate.anchorX, chosenCandidate.anchorY],
-          html: `<div style="display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;background:${badgeBg};border:1px solid ${isSelected ? '#38BDF8' : isStormCenter ? '#F87171' : 'rgba(148,163,184,0.32)'};box-shadow:0 2px 8px rgba(0,0,0,0.48);white-space:nowrap;cursor:pointer;">
+      const labelHtml = `<div style="display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;background:${badgeBg};border:1px solid ${isSelected ? '#38BDF8' : isStormCenter ? '#F87171' : 'rgba(148,163,184,0.32)'};box-shadow:0 2px 8px rgba(0,0,0,0.48);white-space:nowrap;cursor:pointer;">
             ${displayInner}
-          </div>`,
-        }),
-        interactive: true,
+          </div>`;
+
+      nextLabelItems.push({
+        id: department.id,
+        html: labelHtml,
+        lat: department.lat,
+        lon: department.lon,
+        estWidth,
+        estHeight,
+        anchorX: chosenCandidate.anchorX,
+        anchorY: chosenCandidate.anchorY,
+        onActivate: activateMarker,
       });
-      labelMarker.on('click', (e) => {
-        L.DomEvent.stopPropagation(e);
-        activateMarker();
-      });
-      labelMarker.addTo(group);
     }
   });
+
+  if (cache) {
+    const coreById = new Map(nextCoreItems.map((i) => [i.id, i]));
+    syncDepartmentMarkerRegistry({
+      registry: cache.coreMarkers,
+      nextItems: nextCoreItems,
+      createMarker: (syncItem) => {
+        const meta = coreById.get(syncItem.id)!;
+        const marker = L.marker([meta.lat, meta.lon], {
+          keyboard: false,
+          title: meta.ariaLabel,
+          icon: L.divIcon({
+            className: 'bg-transparent border-0',
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            html: meta.html,
+          }),
+          interactive: true,
+        });
+        const entry: LeafletMarkerEntry = {
+          marker,
+          currentHtml: meta.html,
+          onActivate: meta.onActivate,
+          tooltipText: meta.tooltipText,
+          setIconHtml(html: string) {
+            entry.currentHtml = html;
+            marker.setIcon(
+              L.divIcon({
+                className: 'bg-transparent border-0',
+                iconSize: [28, 28],
+                iconAnchor: [14, 14],
+                html,
+              })
+            );
+          },
+          remove() {
+            group.removeLayer(marker);
+          },
+        };
+        if (meta.tooltipText) {
+          marker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+        }
+        marker.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          entry.onActivate?.();
+        });
+        marker.on('add', () => {
+          const el = marker.getElement();
+          const btn = el?.querySelector('button');
+          if (btn) {
+            btn.addEventListener('keydown', (ev: KeyboardEvent) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                entry.onActivate?.();
+              }
+            });
+          }
+        });
+        marker.addTo(group);
+        return entry;
+      },
+    });
+    // Actualiza handler de clic, tooltip y title sobre instancias reutilizadas
+    for (const meta of nextCoreItems) {
+      const entry = cache.coreMarkers.get(meta.id);
+      if (!entry) continue;
+      entry.onActivate = meta.onActivate;
+      const el = entry.marker.getElement();
+      if (el) el.setAttribute('title', meta.ariaLabel);
+      if (meta.tooltipText !== entry.tooltipText) {
+        entry.tooltipText = meta.tooltipText;
+        if (meta.tooltipText) {
+          if (entry.marker.getTooltip()) {
+            entry.marker.setTooltipContent(meta.tooltipText);
+          } else {
+            entry.marker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+          }
+        } else if (entry.marker.getTooltip()) {
+          entry.marker.unbindTooltip();
+        }
+      }
+    }
+
+    const labelById = new Map(nextLabelItems.map((i) => [i.id, i]));
+    syncDepartmentMarkerRegistry({
+      registry: cache.labelMarkers,
+      nextItems: nextLabelItems.map((i) => ({
+        id: i.id,
+        html: `${i.estWidth}x${i.estHeight}@${i.anchorX},${i.anchorY}|${i.html}`,
+      })),
+      createMarker: (syncItem) => {
+        const meta = labelById.get(syncItem.id)!;
+        const marker = L.marker([meta.lat, meta.lon], {
+          keyboard: false,
+          icon: L.divIcon({
+            className: 'bg-transparent border-0',
+            iconSize: [meta.estWidth, meta.estHeight],
+            iconAnchor: [meta.anchorX, meta.anchorY],
+            html: meta.html,
+          }),
+          interactive: true,
+        });
+        const entry: LeafletMarkerEntry = {
+          marker,
+          currentHtml: syncItem.html,
+          onActivate: meta.onActivate,
+          setIconHtml(packed: string) {
+            entry.currentHtml = packed;
+            const sepIdx = packed.indexOf('|');
+            const latestMeta = labelById.get(meta.id);
+            const rawHtml = sepIdx >= 0 ? packed.slice(sepIdx + 1) : packed;
+            if (latestMeta) {
+              marker.setIcon(
+                L.divIcon({
+                  className: 'bg-transparent border-0',
+                  iconSize: [latestMeta.estWidth, latestMeta.estHeight],
+                  iconAnchor: [latestMeta.anchorX, latestMeta.anchorY],
+                  html: rawHtml,
+                })
+              );
+            }
+          },
+          remove() {
+            group.removeLayer(marker);
+          },
+        };
+        marker.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          entry.onActivate?.();
+        });
+        marker.addTo(group);
+        return entry;
+      },
+    });
+    for (const meta of nextLabelItems) {
+      const entry = cache.labelMarkers.get(meta.id);
+      if (entry) entry.onActivate = meta.onActivate;
+    }
+    return;
+  }
+
+  for (const meta of nextCoreItems) {
+    const coreMarker = L.marker([meta.lat, meta.lon], {
+      keyboard: false,
+      title: meta.ariaLabel,
+      icon: L.divIcon({
+        className: 'bg-transparent border-0',
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+        html: meta.html,
+      }),
+      interactive: true,
+    });
+    if (meta.tooltipText) {
+      coreMarker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+    }
+    coreMarker.on('click', (e) => {
+      L.DomEvent.stopPropagation(e);
+      meta.onActivate();
+    });
+    coreMarker.on('add', () => {
+      const el = coreMarker.getElement();
+      const btn = el?.querySelector('button');
+      if (btn) {
+        btn.addEventListener('keydown', (ev: KeyboardEvent) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            meta.onActivate();
+          }
+        });
+      }
+    });
+    coreMarker.addTo(group);
+  }
+  for (const meta of nextLabelItems) {
+    const labelMarker = L.marker([meta.lat, meta.lon], {
+      keyboard: false,
+      icon: L.divIcon({
+        className: 'bg-transparent border-0',
+        iconSize: [meta.estWidth, meta.estHeight],
+        iconAnchor: [meta.anchorX, meta.anchorY],
+        html: meta.html,
+      }),
+      interactive: true,
+    });
+    labelMarker.on('click', (e) => {
+      L.DomEvent.stopPropagation(e);
+      meta.onActivate();
+    });
+    labelMarker.addTo(group);
+  }
 }

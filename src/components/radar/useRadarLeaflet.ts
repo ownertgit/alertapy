@@ -9,10 +9,16 @@ import {
   RIO_PARAGUAY,
 } from '../../data/paraguayGeo';
 import { RadarLayerManager, type RadarLayerHealthSnapshot } from './RadarLayerManager';
-import { buildPopupHtml } from './radarMarkers';
+import {
+  buildPopupHtml,
+  createDepartmentMarkersCache,
+  type DepartmentMarkersCache,
+} from './radarMarkers';
+import { resolveOpenPopupUpdate } from './radarMarkerRegistry';
 import {
   bearingCompass,
   calculatePolylineKm,
+  PARAGUAY_MAX_BOUNDS,
   type LayerOpacities,
   type RulerPoint,
 } from './radarTools';
@@ -97,10 +103,12 @@ export function useRadarLeaflet({
   const baseLayersRef = useRef<L.LayerGroup | null>(null);
   const bordersLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const markersCacheRef = useRef<DepartmentMarkersCache>(createDepartmentMarkersCache());
   const rulerLayerRef = useRef<L.LayerGroup | null>(null);
   const customMarkerRef = useRef<L.CircleMarker | null>(null);
   const userMarkerRef = useRef<L.CircleMarker | null>(null);
   const popupRef = useRef<L.Popup | null>(null);
+  const popupDeptIdRef = useRef<string | null>(null);
   const lastCustomPointIdRef = useRef<string | null>(null);
   const initialCenterRef = useRef(initialCenter);
   const initialZoomRef = useRef(initialZoom);
@@ -117,6 +125,7 @@ export function useRadarLeaflet({
       const map = mapRef.current;
       const popup = popupRef.current;
       if (!map || !popup || !map.getContainer()) return;
+      popupDeptIdRef.current = dw.department.id;
       popup.options.autoPan = shouldPan;
       popup
         .setLatLng([dw.department.lat, dw.department.lon])
@@ -126,14 +135,34 @@ export function useRadarLeaflet({
     []
   );
 
+  const refreshOpenPopup = useCallback(
+    (departments: readonly DepartmentWeather[], activeCustomPoint: DepartmentWeather | null, hourOffset: number) => {
+      const popup = popupRef.current;
+      if (!popup) return;
+      const target = resolveOpenPopupUpdate(
+        popup.isOpen(),
+        popupDeptIdRef.current,
+        departments,
+        activeCustomPoint
+      );
+      if (target) {
+        popup.setContent(buildPopupHtml(target, hourOffset));
+      }
+    },
+    []
+  );
+
   // Efecto aislado de inicialización del mapa base (no se recrea al cambiar +12h ni al animar)
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
+    const [[south, west], [north, east]] = PARAGUAY_MAX_BOUNDS;
     const map = L.map(mapContainerRef.current, {
       center: initialCenterRef.current,
       zoom: initialZoomRef.current,
       minZoom: 5,
       maxZoom: 14,
+      maxBounds: L.latLngBounds([south, west], [north, east]),
+      maxBoundsViscosity: 0.85,
       zoomControl: false,
       attributionControl: false,
       preferCanvas: true,
@@ -218,7 +247,10 @@ export function useRadarLeaflet({
     layerManagerRef.current = new RadarLayerManager(map, setLayerHealth);
     mapRef.current = map;
     map.on('popupopen', () => setIsPopupOpen(true));
-    map.on('popupclose', () => setIsPopupOpen(false));
+    map.on('popupclose', () => {
+      popupDeptIdRef.current = null;
+      setIsPopupOpen(false);
+    });
     map.on('click', (e: L.LeafletMouseEvent) => {
       if (rulerModeRef.current) {
         onAddRulerPointRef.current(e.latlng.lat, e.latlng.lng);
@@ -267,8 +299,10 @@ export function useRadarLeaflet({
       baseLayersRef.current = null;
       bordersLayerRef.current = null;
       markersLayerRef.current = null;
+      markersCacheRef.current = createDepartmentMarkersCache();
       rulerLayerRef.current = null;
       popupRef.current = null;
+      popupDeptIdRef.current = null;
       fieldCanvasRef.current = null;
       windCanvasRef.current = null;
     };
@@ -425,9 +459,11 @@ export function useRadarLeaflet({
     fieldCanvasRef,
     windCanvasRef,
     markersLayerRef,
+    markersCacheRef,
     userMarkerRef,
     isPopupOpen,
     openSafePopup,
+    refreshOpenPopup,
     layerHealth,
     goesRadarReady,
     retryLayers,

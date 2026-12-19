@@ -14,7 +14,10 @@
       content="Avisos meteorológicos en pantalla, radar en vivo y sirena de emergencia para Paraguay: tormentas, raudales y riesgo estimado de tornado y electrocución."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta property="og:image:alt" content="AlertaPy — Radar y alertas meteorológicas para Paraguay" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
     <meta name="theme-color" content="#070B12" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -26,6 +29,24 @@
     <link rel="stylesheet" href="/fonts/fonts.css" />
   </head>
   <body class="bg-[#070B12] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-100">
+    <noscript>
+      <div style="max-width:640px;margin:2rem auto;padding:1.5rem;font-family:system-ui,-apple-system,sans-serif;background:#0F172A;color:#F8FAFC;border:1px solid #334155;border-radius:12px;">
+        <h1 style="margin:0 0 0.75rem;font-size:1.25rem;">AlertaPy requiere JavaScript habilitado</h1>
+        <p style="margin:0 0 1rem;line-height:1.5;color:#CBD5E1;">
+          Esta aplicación no sustituye los avisos oficiales de la
+          <a href="https://www.meteorologia.gov.py" style="color:#38BDF8;">Dirección de Meteorología e Hidrología (DMH)</a>
+          ni de la
+          <a href="https://www.sen.gov.py" style="color:#38BDF8;">Secretaría de Emergencia Nacional (SEN)</a>.
+        </p>
+        <p style="margin:0 0 0.5rem;font-weight:700;">Teléfonos de emergencia en Paraguay:</p>
+        <ul style="margin:0;padding-left:1.25rem;line-height:1.7;color:#E2E8F0;">
+          <li><strong>911</strong> — Policía Nacional / Emergencias</li>
+          <li><strong>132</strong> — Bomberos Voluntarios (CBVP)</li>
+          <li><strong>160</strong> — ANDE (cables caídos y riesgo eléctrico)</li>
+          <li><strong>131</strong> — SEME (emergencias médicas)</li>
+        </ul>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

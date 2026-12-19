@@ -19,6 +19,19 @@ export type RawDepartmentWeather = Omit<
   | 'departmentDescription'
 >;
 
+export function computeWindThresholds(windGustThresholdKmh: number): {
+  warn: number;
+  danger: number;
+  extreme: number;
+  hurricane: number;
+} {
+  const danger = Math.max(35, windGustThresholdKmh);
+  const warn = Math.max(20, Math.min(danger - 1, danger - 12));
+  const extreme = Math.max(85, danger + 20);
+  const hurricane = Math.max(115, extreme);
+  return { warn, danger, extreme, hurricane };
+}
+
 export function evaluateDepartmentHazards(
   raw: RawDepartmentWeather,
   prefs: UserAlertPreferences
@@ -50,13 +63,15 @@ export function evaluateDepartmentHazards(
   let overall: HazardSeverity = 'normal';
   const wmo = decodeWmoWeather(raw.weatherCode);
 
-  const gustWarn = Math.max(45, prefs.windGustThresholdKmh - 12);
-  const gustDanger = prefs.windGustThresholdKmh;
-  const gustExtreme = Math.max(85, prefs.windGustThresholdKmh + 20);
+  const windThresholds = computeWindThresholds(prefs.windGustThresholdKmh);
+  const gustWarn = windThresholds.warn;
+  const gustDanger = windThresholds.danger;
+  const gustExtreme = windThresholds.extreme;
+  const gustHurricane = windThresholds.hurricane;
   const flowCompass = windFlowToCompass(raw.windDirection);
 
   if (raw.windGusts !== null) {
-    if (raw.windGusts >= 115) {
+    if (raw.windGusts >= gustHurricane) {
       overall = maxSeverity(overall, 'extremo');
       hazards.push({
         type: 'rafagas',
@@ -229,16 +244,46 @@ export function evaluateDepartmentHazards(
   let tornadoLabel: DepartmentWeather['tornadoPotentialLabel'] = 'Sin datos';
   if (raw.cape !== null && raw.windGusts !== null) {
     tornadoLabel = 'Nulo';
+    const liftedIdx = raw.liftedIndex ?? null;
+    const cin = raw.convectiveInhibition ?? null;
+    const shear = raw.windShear850To500Kmh ?? null;
+    const hasStrongUpperAirCorroboration =
+      liftedIdx !== null &&
+      liftedIdx <= -6 &&
+      (cin === null || cin <= 100) &&
+      shear !== null &&
+      shear >= 35;
+
     if (raw.cape >= 2400 && raw.windGusts >= 80 && wmo.isStorm) {
-      tornadoLabel = 'Extremo';
-      overall = maxSeverity(overall, 'extremo');
-      hazards.push({
-        type: 'tornado',
-        label: 'Riesgo Estimado de Tornado / Supercelda',
-        severity: 'extremo',
-        summary: `Inestabilidad extrema estimada (CAPE ${Math.round(raw.cape)} J/kg) y ráfagas de ${Math.round(raw.windGusts)} km/h. Refúgiese en habitación interior sin ventanas.`,
-        metricValue: `CAPE ${Math.round(raw.cape)} J/kg`,
-      });
+      if (hasStrongUpperAirCorroboration) {
+        tornadoLabel = 'Extremo';
+        overall = maxSeverity(overall, 'extremo');
+        hazards.push({
+          type: 'tornado',
+          label: 'Riesgo Estimado de Tornado / Supercelda',
+          severity: 'extremo',
+          summary: `Inestabilidad extrema estimada (CAPE ${Math.round(raw.cape)} J/kg, LI ${liftedIdx.toFixed(1)}, cizalladura 850–500 hPa ~${Math.round(shear)} km/h) y ráfagas de ${Math.round(raw.windGusts)} km/h. Refúgiese en habitación interior sin ventanas.`,
+          metricValue: `CAPE ${Math.round(raw.cape)} J/kg`,
+        });
+      } else {
+        tornadoLabel = 'Elevado';
+        overall = maxSeverity(overall, 'peligro');
+        const upperNote =
+          liftedIdx === null && cin === null && shear === null
+            ? 'sin variables en altura en la grilla global (~11 km)'
+            : cin !== null && cin > 100
+            ? `con inhibición convectiva CIN ${Math.round(cin)} J/kg`
+            : shear !== null && shear < 35
+            ? `con cizalladura 850–500 hPa débil (~${Math.round(shear)} km/h)`
+            : 'sin corroboración completa en altura (LI/cizalladura)';
+        hazards.push({
+          type: 'tornado',
+          label: 'Riesgo Estimado de Tornado / Turbonada',
+          severity: 'peligro',
+          summary: `Inestabilidad alta estimada (CAPE ${Math.round(raw.cape)} J/kg) y ráfagas de ${Math.round(raw.windGusts)} km/h, ${upperNote}. No se confirma supercelda por baja resolución del modelo global.`,
+          metricValue: `CAPE ${Math.round(raw.cape)} J/kg`,
+        });
+      }
     } else if (raw.cape >= 1700 && raw.windGusts >= 60 && wmo.isStorm) {
       tornadoLabel = 'Elevado';
       overall = maxSeverity(overall, 'peligro');

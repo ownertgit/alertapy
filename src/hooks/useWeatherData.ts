@@ -11,9 +11,14 @@ import {
 import { getOpenMeteoCooldownMs, HttpStatusError } from '../services/openMeteoClient';
 import { evaluateStaleAlertGuard } from '../services/alertSafetyGuard';
 import { readWeatherCache, writeWeatherCache } from '../services/weatherCacheDb';
+import {
+  PointInspectorController,
+  runIndependentRadarRefresh,
+} from '../services/telemetryControllers';
 
 const FRESH_CACHE_MS = 5 * 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
+const RADAR_POLL_INTERVAL_MS = 5 * 60 * 1000;
 
 function formatDataAge(timestamp: number): string {
   const diffMs = Math.max(0, Date.now() - timestamp);
@@ -32,6 +37,7 @@ export function useWeatherData(prefs: UserAlertPreferences) {
   const [radarLoading, setRadarLoading] = useState<boolean>(true);
   const [customPoint, setCustomPoint] = useState<DepartmentWeather | null>(null);
   const [loadingPoint, setLoadingPoint] = useState<boolean>(false);
+  const [pointError, setPointError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('--:--');
@@ -43,13 +49,34 @@ export function useWeatherData(prefs: UserAlertPreferences) {
   const staleDetailRef = useRef<string | null>(null);
   const prefsRef = useRef(prefs);
   const loadLiveTelemetryRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
-  const pointReqSeqRef = useRef<number>(0);
   const retryTimerRef = useRef<number | null>(null);
   const radarLastFetchedRef = useRef<number>(0);
+  const radarInFlightRef = useRef<boolean>(false);
+  const inspectorControllerRef = useRef<PointInspectorController | null>(null);
 
   useEffect(() => {
     prefsRef.current = prefs;
   }, [prefs]);
+
+  useEffect(() => {
+    const controller = new PointInspectorController({
+      debounceMs: 200,
+      fetchPoint: (lat, lon, nearestDept, signal) =>
+        fetchCustomPointWeather(lat, lon, nearestDept, prefsRef.current, { signal }),
+      callbacks: {
+        onLoadingChange: setLoadingPoint,
+        onSuccess: (pointWeather) => {
+          setCustomPoint(pointWeather);
+        },
+        onError: setPointError,
+      },
+    });
+    inspectorControllerRef.current = controller;
+    return () => {
+      controller.cancel();
+      inspectorControllerRef.current = null;
+    };
+  }, []);
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -68,30 +95,47 @@ export function useWeatherData(prefs: UserAlertPreferences) {
       : `Mostrando reporte guardado en caché (${timeLabel} ${PARAGUAY_TZ_LABEL} · ${ageLabel}).`;
   }, []);
 
-  const loadLiveTelemetry = useCallback(
+  const loadRadarTelemetry = useCallback(async (force = false) => {
+    if (document.hidden && !force) return;
+    if (radarInFlightRef.current) return;
+
+    radarInFlightRef.current = true;
+    if (force || radarLastFetchedRef.current === 0) {
+      setRadarLoading(true);
+    }
+    try {
+      const outcome = await runIndependentRadarRefresh({
+        force,
+        isOnline: navigator.onLine,
+        lastRadarFetchedAt: radarLastFetchedRef.current,
+        freshMs: FRESH_CACHE_MS,
+        fetchRadar: () => fetchRainViewerRadarStatus(),
+      });
+      if (outcome.status === 'fetched' && outcome.result) {
+        if (outcome.result.ok) {
+          radarLastFetchedRef.current = outcome.result.fetchedAt;
+          setRadarData(outcome.result.data);
+          setRadarError(null);
+        } else {
+          setRadarError(outcome.result.error);
+        }
+      }
+    } catch {
+      setRadarError('No se pudo consultar el servicio RainViewer.');
+    } finally {
+      radarInFlightRef.current = false;
+      setRadarLoading(false);
+    }
+  }, []);
+
+  const loadWeatherTelemetry = useCallback(
     async (force = false) => {
       if (document.hidden && !force) return;
 
-      // Skip automatic Open-Meteo fetch if last fetch is still fresh (< 5 min),
-      // while refreshing RainViewer radar frames if stale or not yet populated
       if (!force && lastFetchedAtRef.current > 0) {
         const fetchAge = Date.now() - lastFetchedAtRef.current;
         if (fetchAge < FRESH_CACHE_MS) {
           setLoading(false);
-          if (Date.now() - radarLastFetchedRef.current >= FRESH_CACHE_MS) {
-            setRadarLoading(true);
-            fetchRainViewerRadarStatus()
-              .then((res) => {
-                if (res.ok) {
-                  radarLastFetchedRef.current = res.fetchedAt;
-                  setRadarData(res.data);
-                  setRadarError(null);
-                } else {
-                  setRadarError(res.error);
-                }
-              })
-              .finally(() => setRadarLoading(false));
-          }
           return;
         }
       }
@@ -125,122 +169,101 @@ export function useWeatherData(prefs: UserAlertPreferences) {
       }
 
       setLoading(true);
-      setRadarLoading(true);
       setErrorMsg(null);
       try {
-        const results = await Promise.allSettled([
-          fetchParaguayLiveWeather(prefsRef.current),
-          fetchRainViewerRadarStatus(),
-        ]);
+        const weatherList = await fetchParaguayLiveWeather(prefsRef.current);
+        clearRetryTimer();
+        const now = Date.now();
+        const payloadTimestampMs =
+          weatherList.reduce<number | null>(
+            (minTs, dw) =>
+              typeof dw.dataTimestampMs === 'number' && Number.isFinite(dw.dataTimestampMs)
+                ? minTs === null
+                  ? dw.dataTimestampMs
+                  : Math.min(minTs, dw.dataTimestampMs)
+                : minTs,
+            null
+          ) ?? now;
+        const isSwStale = weatherList.some((dw) => Boolean(dw.isServedFromStaleCache));
+        const updatedLabel = formatParaguayTime(payloadTimestampMs);
 
-        const weatherResult = results[0];
-        const radarResult = results[1];
+        setRawWeather(weatherList);
+        setLastUpdated(updatedLabel);
+        lastUpdatedLabelRef.current = updatedLabel;
+        lastValidTimestampRef.current = payloadTimestampMs;
+        lastFetchedAtRef.current = isSwStale ? 0 : now;
 
-        if (weatherResult.status === 'fulfilled') {
-          clearRetryTimer();
-          const weatherList = weatherResult.value;
-          const now = Date.now();
-          const payloadTimestampMs =
-            weatherList.reduce<number | null>(
-              (minTs, dw) =>
-                typeof dw.dataTimestampMs === 'number' && Number.isFinite(dw.dataTimestampMs)
-                  ? minTs === null
-                    ? dw.dataTimestampMs
-                    : Math.min(minTs, dw.dataTimestampMs)
-                  : minTs,
-              null
-            ) ?? now;
-          const isSwStale = weatherList.some((dw) => Boolean(dw.isServedFromStaleCache));
-          const updatedLabel = formatParaguayTime(payloadTimestampMs);
+        const freshness = evaluateStaleAlertGuard({
+          dataTimestampMs: payloadTimestampMs,
+          now,
+          isSimulation: false,
+          isServedFromStaleCache: isSwStale,
+        });
 
-          setRawWeather(weatherList);
-          setLastUpdated(updatedLabel);
-          lastUpdatedLabelRef.current = updatedLabel;
-          lastValidTimestampRef.current = payloadTimestampMs;
-          lastFetchedAtRef.current = isSwStale ? 0 : now;
-
-          const freshness = evaluateStaleAlertGuard({
-            dataTimestampMs: payloadTimestampMs,
-            now,
-            isSimulation: false,
-            isServedFromStaleCache: isSwStale,
-          });
-
-          if (isSwStale) {
-            staleDetailRef.current = 'Respuesta servida desde caché sin conexión del Service Worker.';
-            setStaleWarning(buildStaleMessage(staleDetailRef.current));
-          } else if (freshness.shouldBlockDispatch) {
-            staleDetailRef.current = 'La corrida recibida supera el límite de frescura operativa.';
-            setStaleWarning(buildStaleMessage(staleDetailRef.current));
-          } else {
-            staleDetailRef.current = null;
-            setStaleWarning(null);
-          }
-
-          if (!isSwStale) {
-            const cacheRes = await writeWeatherCache({
-              weather: weatherList,
-              updatedAt: updatedLabel,
-              timestamp: payloadTimestampMs,
-            });
-            if (cacheRes.quotaExceeded) {
-              setStaleWarning(
-                cacheRes.ok
-                  ? 'Espacio de almacenamiento limitado: se guardó una versión compacta en IndexedDB.'
-                  : 'Espacio de almacenamiento lleno: no se pudo guardar el pronóstico sin conexión.'
-              );
-            }
-          }
+        if (isSwStale) {
+          staleDetailRef.current = 'Respuesta servida desde caché sin conexión del Service Worker.';
+          setStaleWarning(buildStaleMessage(staleDetailRef.current));
+        } else if (freshness.shouldBlockDispatch) {
+          staleDetailRef.current = 'La corrida recibida supera el límite de frescura operativa.';
+          setStaleWarning(buildStaleMessage(staleDetailRef.current));
         } else {
-          const err = weatherResult.reason;
-          const is429 = err instanceof HttpStatusError && err.status === 429;
-          const msg = err instanceof Error ? err.message : 'Error al conectar con Open-Meteo';
-
-          if (is429) {
-            const waitMs = err.retryAfterMs ?? 60_000;
-            const secs = Math.max(1, Math.ceil(waitMs / 1000));
-            clearRetryTimer();
-            retryTimerRef.current = window.setTimeout(() => {
-              void loadLiveTelemetryRef.current(true);
-            }, waitMs + 1000);
-
-            if (lastValidTimestampRef.current) {
-              staleDetailRef.current = `Límite temporal Open-Meteo (429); reintento en ${secs}s.`;
-              setStaleWarning(buildStaleMessage(staleDetailRef.current));
-            } else {
-              setErrorMsg(
-                `Límite temporal de consultas de Open-Meteo alcanzado (HTTP 429). Reintentando automáticamente en ${secs}s.`
-              );
-            }
-          } else if (lastValidTimestampRef.current) {
-            staleDetailRef.current = `Error al actualizar: ${msg}`;
-            setStaleWarning(buildStaleMessage(staleDetailRef.current));
-          } else {
-            setErrorMsg(`No se pudo conectar con el servicio meteorológico: ${msg}`);
-          }
+          staleDetailRef.current = null;
+          setStaleWarning(null);
         }
 
-        if (radarResult.status === 'fulfilled') {
-          if (radarResult.value.ok) {
-            radarLastFetchedRef.current = radarResult.value.fetchedAt;
-            setRadarData(radarResult.value.data);
-            setRadarError(null);
-          } else {
-            setRadarError(radarResult.value.error);
+        if (!isSwStale) {
+          const cacheRes = await writeWeatherCache({
+            weather: weatherList,
+            updatedAt: updatedLabel,
+            timestamp: payloadTimestampMs,
+          });
+          if (cacheRes.quotaExceeded) {
+            setStaleWarning(
+              cacheRes.ok
+                ? 'Espacio de almacenamiento limitado: se guardó una versión compacta en IndexedDB.'
+                : 'Espacio de almacenamiento lleno: no se pudo guardar el pronóstico sin conexión.'
+            );
           }
-        } else {
-          setRadarError('No se pudo consultar el servicio RainViewer.');
         }
       } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'No se pudo conectar con el servicio meteorológico.'
-        );
+        const is429 = err instanceof HttpStatusError && err.status === 429;
+        const msg = err instanceof Error ? err.message : 'Error al conectar con Open-Meteo';
+
+        if (is429) {
+          const waitMs = err.retryAfterMs ?? 60_000;
+          const secs = Math.max(1, Math.ceil(waitMs / 1000));
+          clearRetryTimer();
+          retryTimerRef.current = window.setTimeout(() => {
+            void loadLiveTelemetryRef.current(true);
+          }, waitMs + 1000);
+
+          if (lastValidTimestampRef.current) {
+            staleDetailRef.current = `Límite temporal Open-Meteo (429); reintento en ${secs}s.`;
+            setStaleWarning(buildStaleMessage(staleDetailRef.current));
+          } else {
+            setErrorMsg(
+              `Límite temporal de consultas de Open-Meteo alcanzado (HTTP 429). Reintentando automáticamente en ${secs}s.`
+            );
+          }
+        } else if (lastValidTimestampRef.current) {
+          staleDetailRef.current = `Error al actualizar: ${msg}`;
+          setStaleWarning(buildStaleMessage(staleDetailRef.current));
+        } else {
+          setErrorMsg(`No se pudo conectar con el servicio meteorológico: ${msg}`);
+        }
       } finally {
         setLoading(false);
-        setRadarLoading(false);
       }
     },
     [buildStaleMessage, clearRetryTimer]
+  );
+
+  const loadLiveTelemetry = useCallback(
+    async (force = false) => {
+      // Radar y Open-Meteo corren de forma independiente (P1-1)
+      await Promise.allSettled([loadWeatherTelemetry(force), loadRadarTelemetry(force)]);
+    },
+    [loadWeatherTelemetry, loadRadarTelemetry]
   );
 
   useEffect(() => {
@@ -253,7 +276,16 @@ export function useWeatherData(prefs: UserAlertPreferences) {
       const cached = await readWeatherCache();
       if (cancelled) return;
       if (cached) {
-        const cachedDataTs = cached.weather[0]?.dataTimestampMs ?? cached.timestamp;
+        const cachedDataTs =
+          cached.weather.reduce<number | null>(
+            (minTs, dw) =>
+              typeof dw.dataTimestampMs === 'number' && Number.isFinite(dw.dataTimestampMs)
+                ? minTs === null
+                  ? dw.dataTimestampMs
+                  : Math.min(minTs, dw.dataTimestampMs)
+                : minTs,
+            null
+          ) ?? cached.timestamp;
         const cachedLabel = formatParaguayTime(cachedDataTs);
         lastValidTimestampRef.current = cachedDataTs;
         lastFetchedAtRef.current = cached.timestamp;
@@ -272,9 +304,15 @@ export function useWeatherData(prefs: UserAlertPreferences) {
 
     const pollInterval = window.setInterval(() => {
       if (!document.hidden) {
-        loadLiveTelemetry(false);
+        void loadWeatherTelemetry(false);
       }
     }, POLL_INTERVAL_MS);
+
+    const radarInterval = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadRadarTelemetry(false);
+      }
+    }, RADAR_POLL_INTERVAL_MS);
 
     const ageTicker = window.setInterval(() => {
       if (staleDetailRef.current && lastValidTimestampRef.current) {
@@ -284,7 +322,8 @@ export function useWeatherData(prefs: UserAlertPreferences) {
 
     const handleResume = () => {
       if (!document.hidden && navigator.onLine) {
-        void loadLiveTelemetry(false);
+        void loadWeatherTelemetry(false);
+        void loadRadarTelemetry(false);
       }
     };
     document.addEventListener('visibilitychange', handleResume);
@@ -293,64 +332,36 @@ export function useWeatherData(prefs: UserAlertPreferences) {
     return () => {
       cancelled = true;
       window.clearInterval(pollInterval);
+      window.clearInterval(radarInterval);
       window.clearInterval(ageTicker);
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('online', handleResume);
       clearRetryTimer();
     };
-  }, [buildStaleMessage, loadLiveTelemetry, clearRetryTimer]);
+  }, [buildStaleMessage, loadLiveTelemetry, loadWeatherTelemetry, loadRadarTelemetry, clearRetryTimer]);
 
   const inspectPoint = useCallback(
     async (lat: number, lon: number): Promise<string | null> => {
-      if (rawWeather.length === 0) return null;
-      const reqId = ++pointReqSeqRef.current;
-      let nearest = rawWeather[0].department;
-      let minDist = Infinity;
-      for (const dw of rawWeather) {
-        const dist = Math.hypot(dw.department.lat - lat, dw.department.lon - lon);
-        if (dist < minDist) {
-          minDist = dist;
-          nearest = dw.department;
-        }
-      }
-      setLoadingPoint(true);
-      try {
-        const ptWeather = await fetchCustomPointWeather(lat, lon, nearest, prefsRef.current);
-        if (pointReqSeqRef.current === reqId) {
-          setCustomPoint(ptWeather);
-        }
-      } catch {
-        if (pointReqSeqRef.current === reqId) {
-          setCustomPoint(null);
-        }
-      } finally {
-        if (pointReqSeqRef.current === reqId) {
-          setLoadingPoint(false);
-        }
-      }
-      return nearest.id;
+      if (rawWeather.length === 0 || !inspectorControllerRef.current) return null;
+      const depts = rawWeather.map((dw) => dw.department);
+      return inspectorControllerRef.current.inspect(lat, lon, depts);
     },
     [rawWeather]
   );
 
   const clearCustomPoint = useCallback(() => {
-    pointReqSeqRef.current += 1;
+    inspectorControllerRef.current?.cancel();
     setCustomPoint(null);
+    setPointError(null);
+  }, []);
+
+  const clearPointError = useCallback(() => {
+    setPointError(null);
   }, []);
 
   const retryRadar = useCallback(async () => {
-    setRadarLoading(true);
-    setRadarError(null);
-    const res = await fetchRainViewerRadarStatus();
-    if (res.ok) {
-      radarLastFetchedRef.current = res.fetchedAt;
-      setRadarData(res.data);
-      setRadarError(null);
-    } else {
-      setRadarError(res.error);
-    }
-    setRadarLoading(false);
-  }, []);
+    await loadRadarTelemetry(true);
+  }, [loadRadarTelemetry]);
 
   return {
     rawWeather,
@@ -360,6 +371,8 @@ export function useWeatherData(prefs: UserAlertPreferences) {
     retryRadar,
     customPoint,
     loadingPoint,
+    pointError,
+    clearPointError,
     loading,
     errorMsg,
     lastUpdated,

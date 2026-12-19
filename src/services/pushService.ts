@@ -40,27 +40,84 @@ export async function requestPushPermission(): Promise<NotificationPermission | 
   return result;
 }
 
+export const NOTIFICATION_BADGE_URL = '/notification-badge-96x96.png';
+export const NOTIFICATION_ICON_URL = '/pwa-192x192.png';
+
+export interface NotificationActionItem {
+  action: string;
+  title: string;
+}
+
+export interface ExtendedNotificationOptions extends NotificationOptions {
+  renotify?: boolean;
+  vibrate?: number[];
+  timestamp?: number;
+  actions?: NotificationActionItem[];
+}
+
+export function buildNotificationOptions(params: {
+  body: string;
+  tag: string;
+  departmentId?: string;
+  severity?: DepartmentWeather['overallSeverity'];
+  forServiceWorker: boolean;
+  now?: number;
+}): ExtendedNotificationOptions {
+  const { body, tag, departmentId, severity = 'peligro', forServiceWorker, now = Date.now() } = params;
+  const isCritical = severity === 'extremo';
+  const isHigh = severity === 'extremo' || severity === 'peligro';
+
+  const vibrate = isCritical
+    ? [400, 150, 400, 150, 700, 150, 400]
+    : severity === 'peligro'
+    ? [300, 120, 300]
+    : [180];
+
+  const base: ExtendedNotificationOptions = {
+    body,
+    icon: NOTIFICATION_ICON_URL,
+    badge: NOTIFICATION_BADGE_URL,
+    tag,
+    renotify: true,
+    requireInteraction: isHigh,
+    vibrate,
+    timestamp: now,
+    data: departmentId
+      ? { departmentId, severity, url: `/?dept=${encodeURIComponent(departmentId)}` }
+      : { severity, url: '/' },
+  };
+
+  if (forServiceWorker) {
+    base.actions = [
+      { action: 'open-radar', title: 'Ver Radar' },
+      { action: 'open-protocols', title: 'Protocolos' },
+    ];
+  }
+
+  return base;
+}
+
 export async function sendBrowserPushNotification(
   title: string,
   body: string,
   tag = 'alertapy-alert',
-  departmentId?: string
+  departmentId?: string,
+  severity: DepartmentWeather['overallSeverity'] = 'peligro'
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
-  const options: NotificationOptions = {
-    body,
-    icon: '/pwa-192x192.png',
-    badge: '/notification-icon.svg',
-    tag,
-    requireInteraction: true,
-    data: departmentId ? { departmentId, url: `/?dept=${encodeURIComponent(departmentId)}` } : undefined,
-  };
-
   const showInPageNotification = (): boolean => {
     try {
-      const notif = new Notification(title, options);
+      // In-page Notification API rejects `actions` in Chromium/Firefox with TypeError.
+      const pageOptions = buildNotificationOptions({
+        body,
+        tag,
+        departmentId,
+        severity,
+        forServiceWorker: false,
+      });
+      const notif = new Notification(title, pageOptions);
       notif.onclick = () => {
         window.focus();
         if (departmentId) {
@@ -81,7 +138,14 @@ export async function sendBrowserPushNotification(
       swRegistration ??
       ('serviceWorker' in navigator ? await navigator.serviceWorker.ready.catch(() => null) : null);
     if (reg && 'showNotification' in reg) {
-      await reg.showNotification(title, options);
+      const swOptions = buildNotificationOptions({
+        body,
+        tag,
+        departmentId,
+        severity,
+        forServiceWorker: true,
+      });
+      await reg.showNotification(title, swOptions);
       return true;
     }
     return showInPageNotification();

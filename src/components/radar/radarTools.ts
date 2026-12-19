@@ -1,5 +1,14 @@
+import { haversineDistanceKm } from '../../lib/geo';
 import type { DepartmentWeather } from '../../services/weatherTypes';
 import type { PrecipitationSource, SatelliteMetricFocus, SatelliteProduct } from './radarTypes';
+
+export { haversineDistanceKm };
+
+/** Límites regionales (Sur, Oeste / Norte, Este) que cubren todo Paraguay y sistemas vecinos. */
+export const PARAGUAY_MAX_BOUNDS: readonly [readonly [number, number], readonly [number, number]] = [
+  [-36.5, -72.0],
+  [-10.0, -44.0],
+];
 
 export interface LayerOpacities {
   satellite: number;
@@ -47,19 +56,7 @@ export interface CursorPixelReadout {
   observedDbz: number | null;
 }
 
-const EARTH_RADIUS_KM = 6371;
 const COMPASS_POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'] as const;
-
-export function haversineDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(EARTH_RADIUS_KM * c * 10) / 10;
-}
 
 export function calculatePolylineKm(points: readonly RulerPoint[]): number {
   if (points.length < 2) return 0;

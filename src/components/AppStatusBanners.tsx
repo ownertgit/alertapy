@@ -25,6 +25,8 @@ interface AppStatusBannersProps {
   onCloseToast: () => void;
   errorMsg: string | null;
   onRetry: () => void;
+  pointError?: string | null;
+  onDismissPointError?: () => void;
 }
 
 export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
@@ -45,6 +47,8 @@ export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
   onCloseToast,
   errorMsg,
   onRetry,
+  pointError = null,
+  onDismissPointError,
 }) => {
   const leadAdvance = advanceWarnings[0];
 
@@ -222,6 +226,29 @@ export const AppStatusBanners: React.FC<AppStatusBannersProps> = ({
         >
           Cerrar
         </button>
+      </div>
+    )}
+
+    {pointError && (
+      <div
+        role="alert"
+        aria-live="polite"
+        className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-950/35 px-4 py-2.5 text-xs text-amber-100"
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">{pointError}</span>
+        </div>
+        {onDismissPointError && (
+          <button
+            type="button"
+            onClick={onDismissPointError}
+            aria-label="Cerrar aviso de punto"
+            className="min-h-[36px] px-2 text-amber-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Cerrar
+          </button>
+        )}
       </div>
     )}
 

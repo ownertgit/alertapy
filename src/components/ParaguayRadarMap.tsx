@@ -53,6 +53,7 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
   aqiThreshold = 120,
   forecastHourOffset,
   onForecastHourChange,
+  isVisible = true,
 }) => {
   const radarWrapperRef = useRef<HTMLDivElement | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -362,9 +363,11 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
     fieldCanvasRef,
     windCanvasRef,
     markersLayerRef,
+    markersCacheRef,
     userMarkerRef,
     isPopupOpen,
     openSafePopup,
+    refreshOpenPopup,
     layerHealth,
     goesRadarReady,
     retryLayers,
@@ -410,6 +413,35 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [mapRef]);
+
+  // Al volver a la pestaña del radar tras estar oculto, recalcula tamaño del contenedor Leaflet (P2)
+  useEffect(() => {
+    if (!isVisible) return;
+    const timer = window.setTimeout(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+      const canvas = fieldCanvasRef.current;
+      if (canvas && mapRef.current && offscreenCanvasRef.current) {
+        drawRadarFieldCanvas({
+          map: mapRef.current,
+          canvas,
+          offscreen: offscreenCanvasRef.current,
+          depts: departmentsRef.current,
+          hourOffset: forecastHourOffsetRef.current,
+          focus: metricFocusRef.current,
+          radarOn: showRadarOverlayRef.current,
+          satelliteProduct: satelliteProductRef.current,
+          rainThreshold: rainThresholdRef.current,
+          windThreshold: windThresholdRef.current,
+          heatThreshold: heatThresholdRef.current,
+          uvThreshold: uvThresholdRef.current,
+          aqiThreshold: aqiThresholdRef.current,
+          colorblindSafe: colorblindSafeRef.current,
+          modelOpacity: opacitiesRef.current.model,
+        });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [isVisible, mapRef, fieldCanvasRef]);
 
   // Sincroniza estado de vista y capas en URL (?lat=&lon=&z=&layer=&t=)
   useEffect(() => {
@@ -496,8 +528,10 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
       hourOffset: forecastHourOffsetRef.current,
       onSelectDept: (id) => onSelectDeptRef.current(id),
       openPopup: openSafePopup,
+      cache: markersCacheRef.current,
     });
-  }, [mapRef, markersLayerRef, departments, selectedDeptId, customPoint, metricFocus, primaryStormCenters, openSafePopup]);
+    refreshOpenPopup(departments, customPoint, forecastHourOffsetRef.current);
+  }, [mapRef, markersLayerRef, markersCacheRef, departments, selectedDeptId, customPoint, metricFocus, primaryStormCenters, openSafePopup, refreshOpenPopup]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -810,7 +844,7 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
             aria-label="Abrir panel de capas, opacidad y paleta"
             title="Capas y opacidad (atajo L)"
             onClick={() => setLayersOpen((o) => !o)}
-            className={`flex h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 items-center justify-center gap-1 rounded-lg border text-xs font-medium backdrop-blur-md shadow transition-colors cursor-pointer ${
+            className={`flex min-h-[40px] min-w-[40px] sm:min-h-[38px] sm:min-w-0 sm:px-2.5 items-center justify-center gap-1 rounded-lg border text-xs font-medium backdrop-blur-md shadow transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               layersOpen || colorblindSafe
                 ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-100'
                 : 'border-slate-700 bg-[#070B12]/90 text-slate-200 hover:bg-slate-800'
@@ -827,7 +861,7 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
             aria-label={rulerMode ? 'Desactivar regla de distancia' : 'Activar regla de distancia en km'}
             title="Regla de distancia en km (atajo M)"
             onClick={toggleRulerMode}
-            className={`flex h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 items-center justify-center gap-1 rounded-lg border text-xs font-medium backdrop-blur-md shadow transition-colors cursor-pointer ${
+            className={`flex min-h-[40px] min-w-[40px] sm:min-h-[38px] sm:min-w-0 sm:px-2.5 items-center justify-center gap-1 rounded-lg border text-xs font-medium backdrop-blur-md shadow transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
               rulerMode
                 ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-100'
                 : 'border-slate-700 bg-[#070B12]/90 text-slate-200 hover:bg-slate-800'
@@ -844,7 +878,7 @@ export const ParaguayRadarMap: React.FC<ParaguayRadarMapProps> = ({
             aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Ver mapa en pantalla completa'}
             title="Pantalla completa (atajo F)"
             onClick={() => void toggleFullscreen()}
-            className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-700 bg-[#070B12]/90 text-slate-200 backdrop-blur-md shadow hover:bg-slate-800 transition-colors cursor-pointer"
+            className="flex min-h-[40px] min-w-[40px] sm:min-h-[38px] sm:min-w-[38px] items-center justify-center rounded-lg border border-slate-700 bg-[#070B12]/90 text-slate-200 backdrop-blur-md shadow hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
