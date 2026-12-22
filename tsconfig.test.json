@@ -19,6 +19,7 @@
     "src/services/weatherTypes.ts",
     "src/services/pushService.ts",
     "src/services/alertDispatchState.ts",
+    "src/services/firestoreSchemaHelpers.ts",
     "src/services/openMeteoValidator.ts",
     "src/hooks/usePreferences.ts",
     "src/lib/severity.ts",

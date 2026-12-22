@@ -15,6 +15,7 @@ import {
   PointInspectorController,
   runIndependentRadarRefresh,
 } from '../services/telemetryControllers';
+import { fetchSharedRadarSnapshot } from '../services/firestoreSyncService';
 
 const FRESH_CACHE_MS = 5 * 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
@@ -273,8 +274,17 @@ export function useWeatherData(prefs: UserAlertPreferences) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const cached = await readWeatherCache();
+      const [cached, sharedRadar] = await Promise.all([
+        readWeatherCache(),
+        fetchSharedRadarSnapshot(),
+      ]);
       if (cancelled) return;
+      if (sharedRadar && sharedRadar.fresh) {
+        radarLastFetchedRef.current = sharedRadar.updatedAtMs;
+        setRadarData(sharedRadar.data);
+        setRadarError(null);
+        setRadarLoading(false);
+      }
       if (cached) {
         const cachedDataTs =
           cached.weather.reduce<number | null>(

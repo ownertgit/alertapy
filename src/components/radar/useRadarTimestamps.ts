@@ -12,6 +12,13 @@ import {
   type UnifiedTimelineFrame,
 } from './radarLayerState';
 import type { SatelliteMetricFocus, SatelliteProduct, TimelineMode } from './radarTypes';
+import { fetchSharedRealEarthSnapshot } from '../../services/firestoreSyncService';
+
+let cachedRealEarthTimesMap: Record<string, string[]> = {};
+
+export function getLatestRealEarthTimesMap(): Record<string, string[]> {
+  return cachedRealEarthTimesMap;
+}
 
 export function useRadarTimestamps(params: {
   satelliteProduct: SatelliteProduct;
@@ -209,28 +216,71 @@ export function useRadarTimestamps(params: {
 
   useEffect(() => {
     let cancelled = false;
+    void fetchSharedRealEarthSnapshot().then((snapshot) => {
+      if (cancelled || !snapshot || !snapshot.fresh) return;
+      if (Object.keys(cachedRealEarthTimesMap).length === 0) {
+        cachedRealEarthTimesMap = snapshot.products;
+        setSatTimesMap((prev) => (Object.keys(prev).length === 0 ? snapshot.products : prev));
+        setRealEarthLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 12_000);
     const products =
       'NOAA-ERR,G19-ABI-FD-BAND13,G19-ABI-FD-BAND13-GRAD,G19-ABI-FD-geo-color,glmgroupdensity';
-    fetch(`https://realearth.ssec.wisc.edu/api/times?products=${products}&v=${satCacheBucket}`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`RealEarth HTTP ${r.status}`);
-        return r.json();
-      })
+    const directUrl = `https://realearth.ssec.wisc.edu/api/times?products=${products}&v=${satCacheBucket}`;
+
+    const fetchTimesJson = async (): Promise<unknown> => {
+      try {
+        const edgeRes = await fetch('/api/realearth-snapshot', {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        });
+        const ct = edgeRes.headers.get('content-type') || '';
+        if (edgeRes.ok && ct.toLowerCase().includes('application/json')) {
+          return await edgeRes.json();
+        }
+      } catch {
+        // Ignore when running without Vercel serverless functions (dev/offline)
+      }
+      if (controller.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const r = await fetch(directUrl, { signal: controller.signal });
+      if (!r.ok) throw new Error(`RealEarth HTTP ${r.status}`);
+      return r.json();
+    };
+
+    fetchTimesJson()
       .then((json) => {
         if (cancelled || !json || typeof json !== 'object') return;
+        const obj = json as Record<string, unknown>;
         const nextMap: Record<string, string[]> = {};
-        for (const key of Object.keys(json)) {
-          if (Array.isArray(json[key])) {
-            nextMap[key] = json[key].map((v: unknown) => String(v));
+        for (const key of Object.keys(obj)) {
+          if (Array.isArray(obj[key])) {
+            nextMap[key] = (obj[key] as unknown[]).map((v: unknown) => String(v));
           }
         }
+        cachedRealEarthTimesMap = nextMap;
         retryAttemptRef.current = 0;
         setRealEarthError(null);
         setSatTimesMap(nextMap);
       })
       .catch((err) => {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : 'Error al consultar SSEC RealEarth';
+        const msg =
+          err instanceof Error && err.name === 'AbortError'
+            ? 'Tiempo de espera agotado al consultar SSEC RealEarth'
+            : err instanceof Error
+            ? err.message
+            : 'Error al consultar SSEC RealEarth';
         setRealEarthError(msg);
         if (retryAttemptRef.current < 3) {
           const delay = computeBackoffMs(retryAttemptRef.current);
@@ -241,11 +291,14 @@ export function useRadarTimestamps(params: {
         }
       })
       .finally(() => {
+        window.clearTimeout(timeoutId);
         if (!cancelled) setRealEarthLoading(false);
       });
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
       if (backoffTimerRef.current !== null) {
         window.clearTimeout(backoffTimerRef.current);
         backoffTimerRef.current = null;

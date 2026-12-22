@@ -149,6 +149,7 @@ class FieldWorkerManager {
       const blob = new Blob([script], { type: 'application/javascript' });
       const blobUrl = URL.createObjectURL(blob);
       const w = new Worker(blobUrl);
+      URL.revokeObjectURL(blobUrl);
 
       w.onmessage = (e: MessageEvent<FieldWorkerResponse>) => {
         const { id, ok, buffer, error } = e.data;
@@ -168,7 +169,7 @@ class FieldWorkerManager {
 
       w.onerror = () => {
         this.workerFailed = true;
-        this.terminate();
+        this.terminate(new Error('Radar field worker failed or was blocked by CSP'));
       };
 
       this.worker = w;
@@ -179,10 +180,14 @@ class FieldWorkerManager {
     }
   }
 
-  public terminate(): void {
+  public terminate(reason?: Error): void {
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;
+    }
+    const err = reason ?? new Error('Radar field worker terminated');
+    for (const entry of this.pendingResolvers.values()) {
+      entry.reject(err);
     }
     this.pendingResolvers.clear();
   }

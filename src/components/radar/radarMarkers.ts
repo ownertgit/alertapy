@@ -438,7 +438,7 @@ export function renderDepartmentMarkers({
           },
         };
         if (meta.tooltipText) {
-          marker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+          marker.bindTooltip(escapeHtml(meta.tooltipText), { direction: 'top', offset: [0, -10] });
         }
         marker.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
@@ -472,9 +472,9 @@ export function renderDepartmentMarkers({
         entry.tooltipText = meta.tooltipText;
         if (meta.tooltipText) {
           if (entry.marker.getTooltip()) {
-            entry.marker.setTooltipContent(meta.tooltipText);
+            entry.marker.setTooltipContent(escapeHtml(meta.tooltipText));
           } else {
-            entry.marker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+            entry.marker.bindTooltip(escapeHtml(meta.tooltipText), { direction: 'top', offset: [0, -10] });
           }
         } else if (entry.marker.getTooltip()) {
           entry.marker.unbindTooltip();
@@ -553,7 +553,7 @@ export function renderDepartmentMarkers({
       interactive: true,
     });
     if (meta.tooltipText) {
-      coreMarker.bindTooltip(meta.tooltipText, { direction: 'top', offset: [0, -10] });
+      coreMarker.bindTooltip(escapeHtml(meta.tooltipText), { direction: 'top', offset: [0, -10] });
     }
     coreMarker.on('click', (e) => {
       L.DomEvent.stopPropagation(e);

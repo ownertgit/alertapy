@@ -250,6 +250,33 @@ export async function openMeteoFetch(
   );
 }
 
+async function trySameOriginJson(
+  path: string,
+  timeoutMs = 6_000,
+  externalSignal?: AbortSignal
+): Promise<unknown | null> {
+  if (typeof window === 'undefined' || externalSignal?.aborted) return null;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.toLowerCase().includes('application/json')) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
 let inFlightParaguayWeather: Promise<DepartmentWeather[]> | null = null;
 
 export async function fetchParaguayLiveWeather(
@@ -261,6 +288,49 @@ export async function fetchParaguayLiveWeather(
   }
 
   const run = async (): Promise<DepartmentWeather[]> => {
+    // Prefer zero-config Vercel CDN snapshot (/api/weather-snapshot) when deployed on Vercel
+    if (!options.fetchFn) {
+      const edgeRaw = await trySameOriginJson('/api/weather-snapshot', 6_500, options.signal);
+      if (options.signal?.aborted) throw createAbortError();
+      if (edgeRaw && typeof edgeRaw === 'object') {
+        const edgeObj = edgeRaw as {
+          forecast?: unknown;
+          icon?: unknown;
+          gfs?: unknown;
+          airQuality?: unknown;
+        };
+        try {
+          const list = validateOpenMeteoResponse(edgeObj.forecast, PARAGUAY_DEPARTMENTS.length);
+          const iconList =
+            Array.isArray(edgeObj.icon) && edgeObj.icon.length === PARAGUAY_DEPARTMENTS.length
+              ? (edgeObj.icon as Record<string, unknown>[])
+              : null;
+          const gfsList =
+            Array.isArray(edgeObj.gfs) && edgeObj.gfs.length === PARAGUAY_DEPARTMENTS.length
+              ? (edgeObj.gfs as Record<string, unknown>[])
+              : null;
+          let aqList: Record<string, unknown>[] =
+            Array.isArray(edgeObj.airQuality) &&
+            edgeObj.airQuality.length === PARAGUAY_DEPARTMENTS.length
+              ? (edgeObj.airQuality as Record<string, unknown>[])
+              : [];
+          if (aqList.length > 0) {
+            await writeAirQualityCache(aqList);
+          } else {
+            aqList = (await readAirQualityCache()) ?? [];
+          }
+          return PARAGUAY_DEPARTMENTS.map((dept, index) => {
+            const secondary: Record<string, unknown>[] = [];
+            if (iconList?.[index]) secondary.push(iconList[index]);
+            if (gfsList?.[index]) secondary.push(gfsList[index]);
+            return parseOpenMeteoItem(list[index], aqList[index], dept, prefs, false, secondary);
+          });
+        } catch {
+          // Malformed edge response: fall back transparently to direct Open-Meteo
+        }
+      }
+    }
+
     const cooldownMs = getOpenMeteoCooldownMs();
     if (cooldownMs > 0) {
       throw new HttpStatusError(
@@ -490,15 +560,33 @@ export function parseRainViewerResponse(json: unknown): RainViewerData {
         typeof f === 'object' &&
         typeof (f as { time?: unknown }).time === 'number' &&
         typeof (f as { path?: unknown }).path === 'string' &&
-        (f as { path: string }).path.length > 0
+        (f as { path: string }).path.startsWith('/') &&
+        !(f as { path: string }).path.startsWith('//')
     )
     .map((f) => ({
       time: f.time,
       path: f.path,
     }));
 
+  const defaultHost = 'https://tilecache.rainviewer.com';
+  let safeHost = defaultHost;
+  if (typeof obj.host === 'string' && obj.host.trim().length > 0) {
+    try {
+      const parsed = new URL(obj.host.trim());
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol === 'https:' &&
+        (host === 'rainviewer.com' || host.endsWith('.rainviewer.com'))
+      ) {
+        safeHost = parsed.origin;
+      }
+    } catch {
+      safeHost = defaultHost;
+    }
+  }
+
   return {
-    host: typeof obj.host === 'string' && obj.host.length > 0 ? obj.host : 'https://tilecache.rainviewer.com',
+    host: safeHost,
     generated: typeof obj.generated === 'number' ? obj.generated : undefined,
     frames,
   };
@@ -509,6 +597,20 @@ export async function fetchRainViewerRadarStatus(
   retries = 3
 ): Promise<RainViewerFetchResult> {
   try {
+    if (fetchFn === fetch && typeof window !== 'undefined') {
+      const edgeJson = await trySameOriginJson('/api/radar-snapshot', 5_000);
+      if (edgeJson) {
+        try {
+          const edgeData = parseRainViewerResponse(edgeJson);
+          if (edgeData.frames.length > 0) {
+            return { ok: true, data: edgeData, fetchedAt: Date.now() };
+          }
+        } catch {
+          // Fall back to direct RainViewer API
+        }
+      }
+    }
+
     const res = await fetchWithExponentialRetry(async () => {
       const r = await fetchFn('https://api.rainviewer.com/public/weather-maps.json');
       if (!r.ok) {

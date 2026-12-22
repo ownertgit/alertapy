@@ -7,9 +7,11 @@ import { SEVERITY_RANK } from './lib/severity';
 import { sirenAudio } from './services/sirenAudio';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePreferences } from './hooks/usePreferences';
+import { useCloudPreferencesSync } from './hooks/useCloudPreferencesSync';
 import { useWeatherData } from './hooks/useWeatherData';
 import { useSimulation } from './hooks/useSimulation';
 import { useAlertEngine } from './hooks/useAlertEngine';
+import { useFirebase } from './contexts/FirebaseContext';
 import { AppHeader, WorkspaceRibbon, type AppTab } from './components/AppHeader';
 import { AppStatusBanners } from './components/AppStatusBanners';
 import { RadarSkeleton } from './components/RadarSkeleton';
@@ -46,7 +48,14 @@ export function App() {
 
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { authReady, user, isVerified } = useFirebase();
+  const cloudUid = authReady && user && isVerified ? user.uid : null;
   const { prefs, updatePreferences } = usePreferences();
+  const { cloudPrefsReady, cloudPrefsError } = useCloudPreferencesSync(
+    cloudUid,
+    prefs,
+    updatePreferences
+  );
 
   const {
     rawWeather,
@@ -80,6 +89,7 @@ export function App() {
     sirenBlocked,
     pushPermission,
     backgroundPushStatus,
+    cloudPushSubsCount,
     alertLog,
     toastNotice,
     setToastNotice,
@@ -98,7 +108,8 @@ export function App() {
     simulation,
     simulatedDepartments,
     prefs,
-    updatePreferences
+    updatePreferences,
+    cloudUid
   );
 
   const handleSelectDepartment = useCallback(
@@ -414,6 +425,11 @@ export function App() {
                     isPWAInstalled={isInstalled}
                     canDirectInstall={isInstallable}
                     onTriggerInstall={handleTriggerInstall}
+                    rawWeather={rawWeather}
+                    radarData={radarData}
+                    cloudPrefsReady={cloudPrefsReady}
+                    cloudPrefsError={cloudPrefsError}
+                    cloudPushSubsCount={cloudPushSubsCount}
                   />
                 )}
               </div>

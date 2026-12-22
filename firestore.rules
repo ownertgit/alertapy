@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'servernogardru@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidRadarSnapshot(data) {
+      return isVerifiedUser()
+        && data.keys().hasAll(['snapshotType', 'host', 'frames', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['snapshotType', 'host', 'generated', 'frames', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt'])
+        && data.snapshotType == 'radar'
+        && data.host is string && data.host.size() >= 12 && data.host.size() <= 120
+        && data.host.matches('^https://([a-z0-9-]+\\.)?rainviewer\\.com$')
+        && (!('generated' in data) || (data.generated is number && data.generated >= 0))
+        && data.frames is list && data.frames.size() <= 30
+        && (data.frames.size() == 0 || (data.frames[0] is map && data.frames[0].time is number && data.frames[0].time > 0 && data.frames[0].path is string && data.frames[0].path.size() <= 120 && data.frames[0].path.matches('^/[^/].*')))
+        && data.updatedAtMs is number && data.updatedAtMs > 0
+        && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductTimesList(products, key) {
+      return !(key in products) || (products[key] is list && products[key].size() <= 24);
+    }
+
+    function isValidRealEarthSnapshot(data) {
+      return isVerifiedUser()
+        && data.keys().hasAll(['snapshotType', 'products', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['snapshotType', 'products', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt'])
+        && data.snapshotType == 'realearth'
+        && data.products is map && data.products.size() <= 5
+        && data.products.keys().hasOnly([
+          'NOAA-ERR',
+          'G19-ABI-FD-BAND13',
+          'G19-ABI-FD-BAND13-GRAD',
+          'G19-ABI-FD-geo-color',
+          'glmgroupdensity'
+        ])
+        && isValidProductTimesList(data.products, 'NOAA-ERR')
+        && isValidProductTimesList(data.products, 'G19-ABI-FD-BAND13')
+        && isValidProductTimesList(data.products, 'G19-ABI-FD-BAND13-GRAD')
+        && isValidProductTimesList(data.products, 'G19-ABI-FD-geo-color')
+        && isValidProductTimesList(data.products, 'glmgroupdensity')
+        && data.updatedAtMs is number && data.updatedAtMs > 0
+        && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeatherSummarySnapshot(data) {
+      return isVerifiedUser()
+        && data.keys().hasAll(['snapshotType', 'departmentCount', 'dataTimestampMs', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'departments', 'updatedAt'])
+        && data.keys().hasOnly(['snapshotType', 'departmentCount', 'dataTimestampMs', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'departments', 'updatedAt'])
+        && data.snapshotType == 'weather_summary'
+        && data.departmentCount is number && data.departmentCount >= 0 && data.departmentCount <= 25
+        && data.dataTimestampMs is number && data.dataTimestampMs > 0
+        && data.updatedAtMs is number && data.updatedAtMs > 0
+        && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.departments is list && data.departments.size() <= 25
+        && (data.departments.size() == 0 || (data.departments[0] is map && data.departments[0].id is string && data.departments[0].id.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreferences(data, ownerId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'ownerId', 'monitoredDepartmentIds', 'windGustThresholdKmh', 'rainThresholdMmh',
+          'heatThresholdC', 'uvThreshold', 'aqiThreshold', 'alertElectrocution',
+          'alertTornado', 'alertWind', 'alertFlood', 'alertHeat', 'alertUv',
+          'alertAirQuality', 'advanceAlertsEnabled', 'advanceLeadHours', 'sirenEnabled',
+          'sirenTone', 'sirenVolume', 'pushEnabled', 'autoSirenOnExtreme', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'monitoredDepartmentIds', 'windGustThresholdKmh', 'rainThresholdMmh',
+          'heatThresholdC', 'uvThreshold', 'aqiThreshold', 'alertElectrocution',
+          'alertTornado', 'alertWind', 'alertFlood', 'alertHeat', 'alertUv',
+          'alertAirQuality', 'advanceAlertsEnabled', 'advanceLeadHours', 'sirenEnabled',
+          'sirenTone', 'sirenVolume', 'pushEnabled', 'autoSirenOnExtreme', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
+        && data.monitoredDepartmentIds is list && data.monitoredDepartmentIds.size() <= 25
+        && (data.monitoredDepartmentIds.size() == 0 || (data.monitoredDepartmentIds[0] is string && data.monitoredDepartmentIds[0].size() <= 64))
+        && data.windGustThresholdKmh is number && data.windGustThresholdKmh >= 35 && data.windGustThresholdKmh <= 120
+        && data.rainThresholdMmh is number && data.rainThresholdMmh >= 5 && data.rainThresholdMmh <= 60
+        && data.heatThresholdC is number && data.heatThresholdC >= 32 && data.heatThresholdC <= 48
+        && data.uvThreshold is number && data.uvThreshold >= 5 && data.uvThreshold <= 13
+        && data.aqiThreshold is number && data.aqiThreshold >= 60 && data.aqiThreshold <= 250
+        && data.alertElectrocution is bool
+        && data.alertTornado is bool
+        && data.alertWind is bool
+        && data.alertFlood is bool
+        && data.alertHeat is bool
+        && data.alertUv is bool
+        && data.alertAirQuality is bool
+        && data.advanceAlertsEnabled is bool
+        && data.advanceLeadHours is number && data.advanceLeadHours >= 2 && data.advanceLeadHours <= 24
+        && data.sirenEnabled is bool
+        && data.sirenTone is string && data.sirenTone in ['defensa_civil', 'tornado_wail', 'pulso_electrico']
+        && data.sirenVolume is number && data.sirenVolume >= 0.1 && data.sirenVolume <= 1
+        && data.pushEnabled is bool
+        && data.autoSirenOnExtreme is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAlertHistoryEntry(data, ownerId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'ownerId', 'departmentId', 'departmentName', 'severity', 'title',
+          'body', 'hazards', 'timestampLabel', 'pushDispatched', 'sirenTriggered', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'departmentId', 'departmentName', 'severity', 'title',
+          'body', 'hazards', 'timestampLabel', 'pushDispatched', 'sirenTriggered', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
+        && data.departmentId is string && isValidId(data.departmentId) && data.departmentId.size() <= 64
+        && data.departmentName is string && data.departmentName.size() >= 1 && data.departmentName.size() <= 80
+        && data.severity is string && data.severity in ['sin_datos', 'normal', 'precaucion', 'peligro', 'extremo']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 800
+        && data.hazards is list && data.hazards.size() <= 12
+        && (data.hazards.size() == 0 || (data.hazards[0] is string && data.hazards[0].size() <= 80))
+        && data.timestampLabel is string && data.timestampLabel.size() >= 1 && data.timestampLabel.size() <= 40
+        && data.pushDispatched is bool
+        && data.sirenTriggered is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPushSubscription(data, ownerId) {
+      return isVerifiedUser()
+        && data.keys().hasAll([
+          'ownerId', 'endpoint', 'p256dh', 'auth', 'monitoredDepartmentIds',
+          'deviceLabel', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'endpoint', 'p256dh', 'auth', 'monitoredDepartmentIds',
+          'deviceLabel', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
+        && data.endpoint is string && data.endpoint.size() >= 12 && data.endpoint.size() <= 1000
+        && data.endpoint.matches('^https://.+')
+        && data.p256dh is string && data.p256dh.size() >= 16 && data.p256dh.size() <= 256
+        && data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 128
+        && data.monitoredDepartmentIds is list && data.monitoredDepartmentIds.size() <= 25
+        && (data.monitoredDepartmentIds.size() == 0 || (data.monitoredDepartmentIds[0] is string && data.monitoredDepartmentIds[0].size() <= 64))
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Shared non-PII snapshots (fast startup for all visitors; admin-only writes)
+    match /radarSnapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow list: if false;
+      allow create: if isValidRadarSnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidRadarSnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['snapshotType', 'host', 'generated', 'frames', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(snapshotId);
+    }
+
+    match /realEarthSnapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow list: if false;
+      allow create: if isValidRealEarthSnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidRealEarthSnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['snapshotType', 'products', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(snapshotId);
+    }
+
+    match /weatherSnapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow list: if false;
+      allow create: if isValidWeatherSummarySnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidWeatherSummarySnapshot(incoming()) && isValidId(snapshotId) && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['snapshotType', 'departmentCount', 'dataTimestampMs', 'updatedAtMs', 'sourceLabel', 'updatedBy', 'departments', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(snapshotId);
+    }
+
+    // Server-managed admin marker docs
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Owner-scoped private user data
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidPreferences(incoming(), userId) && isValidId(userId) && isValidId(settingId) && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidPreferences(incoming(), userId) && isValidId(userId) && isValidId(settingId) && isOwner(userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monitoredDepartmentIds', 'windGustThresholdKmh', 'rainThresholdMmh',
+          'heatThresholdC', 'uvThreshold', 'aqiThreshold', 'alertElectrocution',
+          'alertTornado', 'alertWind', 'alertFlood', 'alertHeat', 'alertUv',
+          'alertAirQuality', 'advanceAlertsEnabled', 'advanceLeadHours', 'sirenEnabled',
+          'sirenTone', 'sirenVolume', 'pushEnabled', 'autoSirenOnExtreme', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+    }
+
+    match /users/{userId}/alertHistory/{alertId} {
+      allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidAlertHistoryEntry(incoming(), userId) && isValidId(userId) && isValidId(alertId) && isOwner(userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+    }
+
+    match /users/{userId}/pushSubscriptions/{subId} {
+      allow get: if isValidId(userId) && isValidId(subId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidPushSubscription(incoming(), userId) && isValidId(userId) && isValidId(subId) && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidPushSubscription(incoming(), userId) && isValidId(userId) && isValidId(subId) && isOwner(userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'endpoint', 'p256dh', 'auth', 'monitoredDepartmentIds', 'deviceLabel', 'active', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(subId);
+    }
+  }
+}

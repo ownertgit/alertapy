@@ -31,11 +31,20 @@ import {
 } from '../services/alertEngineCoordinator';
 import {
   getBackgroundPushStatus,
+  getCurrentPushSubscriptionPayload,
   subscribeBackgroundPush,
   syncBackgroundPushSubscription,
   unsubscribeBackgroundPush,
   type BackgroundPushStatus,
 } from '../services/webPushClient';
+import {
+  appendAlertHistoryToCloud,
+  clearAlertHistoryInCloud,
+  countPushSubscriptionsInCloud,
+  fetchAlertHistoryFromCloud,
+  removePushSubscriptionFromCloud,
+  savePushSubscriptionToCloud,
+} from '../services/firestoreSyncService';
 import type { ToastNotice } from '../services/weatherTypes';
 
 export type { ToastNotice };
@@ -48,7 +57,18 @@ function loadCachedAlertLog(): AlertLogItem[] {
     const raw = localStorage.getItem(ALERT_LOG_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, MAX_LOG_ENTRIES) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is AlertLogItem =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as AlertLogItem).id === 'string' &&
+          typeof (item as AlertLogItem).title === 'string' &&
+          typeof (item as AlertLogItem).body === 'string' &&
+          typeof (item as AlertLogItem).timestamp === 'string'
+      )
+      .slice(0, MAX_LOG_ENTRIES);
   } catch {
     return [];
   }
@@ -62,7 +82,8 @@ export function useAlertEngine(
   simulation: SimulationScenario | null,
   simulatedDepartments: DepartmentWeather[],
   prefs: UserAlertPreferences,
-  updatePrefs: (next: UserAlertPreferences) => void
+  updatePrefs: (next: UserAlertPreferences) => void,
+  cloudUid?: string | null
 ) {
   const [sirenPlaying, setSirenPlaying] = useState<boolean>(false);
   const [sirenBlocked, setSirenBlocked] = useState<boolean>(false);
@@ -71,6 +92,7 @@ export function useAlertEngine(
   );
   const [backgroundPushStatus, setBackgroundPushStatus] =
     useState<BackgroundPushStatus>('unconfigured');
+  const [cloudPushSubsCount, setCloudPushSubsCount] = useState<number>(0);
   const [alertLog, setAlertLog] = useState<AlertLogItem[]>(loadCachedAlertLog);
   const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
@@ -150,6 +172,57 @@ export function useAlertEngine(
     }
   }, [alertLog]);
 
+  useEffect(() => {
+    if (!cloudUid) return;
+    let cancelled = false;
+    void fetchAlertHistoryFromCloud(cloudUid)
+      .then((cloudItems) => {
+        if (cancelled || cloudItems.length === 0) return;
+        setAlertLog((prev) => {
+          const seen = new Set(prev.map((i) => i.id));
+          const merged = [...prev, ...cloudItems.filter((i) => !seen.has(i.id))];
+          return merged.slice(0, MAX_LOG_ENTRIES);
+        });
+      })
+      .catch(() => {
+        // Ignore cloud sync errors so local alerts stay functional
+      });
+    void countPushSubscriptionsInCloud(cloudUid)
+      .then((count) => {
+        if (!cancelled) setCloudPushSubsCount(count);
+      })
+      .catch(() => {
+        if (!cancelled) setCloudPushSubsCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUid]);
+
+  useEffect(() => {
+    if (!cloudUid || backgroundPushStatus !== 'subscribed') return;
+    const timer = window.setTimeout(() => {
+      void getCurrentPushSubscriptionPayload(prefs.monitoredDepartmentIds).then((payload) => {
+        if (!payload) return;
+        void savePushSubscriptionToCloud(cloudUid, payload).catch(() => {});
+      });
+      void syncBackgroundPushSubscription(prefs.monitoredDepartmentIds).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [cloudUid, backgroundPushStatus, prefs.monitoredDepartmentIds]);
+
+  const appendAlertLogEntry = useCallback(
+    (item: AlertLogItem) => {
+      setAlertLog((prev) => [item, ...prev].slice(0, MAX_LOG_ENTRIES));
+      if (cloudUid) {
+        void appendAlertHistoryToCloud(cloudUid, item).catch(() => {
+          // Local log remains intact if Firestore quota/network fails
+        });
+      }
+    },
+    [cloudUid]
+  );
+
   const evaluatedLiveWeather = useMemo(() => {
     if (rawWeather.length === 0) return [];
     return rawWeather.map((dw) => evaluateDepartmentHazards(dw, prefs));
@@ -227,13 +300,11 @@ export function useAlertEngine(
           return sirenAudio.start(tone, volume, durationMs);
         },
         onToast: setToastNotice,
-        onAppendLog: (item) => {
-          setAlertLog((prev) => [item, ...prev].slice(0, MAX_LOG_ENTRIES));
-        },
+        onAppendLog: appendAlertLogEntry,
         saveTracks: savePersistedAlertTracks,
       }
     );
-  }, [liveOrSimDepartments, prefs, simulation, pushPermission, clockNow]);
+  }, [liveOrSimDepartments, prefs, simulation, pushPermission, clockNow, appendAlertLogEntry]);
 
   const handleRequestPush = useCallback(async () => {
     await sirenAudio.unlockAudio();
@@ -293,24 +364,19 @@ export function useAlertEngine(
       body,
       severity: 'peligro',
     });
-    setAlertLog((prev) =>
-      [
-        {
-          id: `test-${Date.now()}`,
-          timestamp: formatParaguayTime(Date.now(), { includeSeconds: true }),
-          departmentId: deptId,
-          departmentName: deptName,
-          severity: 'peligro' as HazardSeverity,
-          title,
-          body,
-          hazards: ['Prueba de Aviso en Pantalla'],
-          pushDispatched: sent,
-          sirenTriggered: false,
-        },
-        ...prev,
-      ].slice(0, MAX_LOG_ENTRIES)
-    );
-  }, [departments, prefs.pushEnabled, selectedDeptId]);
+    appendAlertLogEntry({
+      id: `test-${Date.now()}`,
+      timestamp: formatParaguayTime(Date.now(), { includeSeconds: true }),
+      departmentId: deptId,
+      departmentName: deptName,
+      severity: 'peligro' as HazardSeverity,
+      title,
+      body,
+      hazards: ['Prueba de Aviso en Pantalla'],
+      pushDispatched: sent,
+      sirenTriggered: false,
+    });
+  }, [departments, prefs.pushEnabled, selectedDeptId, appendAlertLogEntry]);
 
   const handleDispatchAlarm = useCallback(
     async (params: {
@@ -355,7 +421,7 @@ export function useAlertEngine(
         sirenTriggered: sirenStarted,
       };
 
-      setAlertLog((prev) => [logItem, ...prev].slice(0, MAX_LOG_ENTRIES));
+      appendAlertLogEntry(logItem);
       setToastNotice({
         title: `Alarma Probada: ${params.title}`,
         body: `Registrada en este dispositivo para ${params.targetName} con severidad ${params.severity.toUpperCase()}${sirenStarted ? ' y sirena activa' : ''}.`,
@@ -363,7 +429,7 @@ export function useAlertEngine(
       });
       return true;
     },
-    [prefs.pushEnabled, prefs.sirenEnabled, prefs.sirenTone, prefs.sirenVolume]
+    [prefs.pushEnabled, prefs.sirenEnabled, prefs.sirenTone, prefs.sirenVolume, appendAlertLogEntry]
   );
 
   const handleToggleSiren = useCallback(async () => {
@@ -376,6 +442,10 @@ export function useAlertEngine(
   }, [sirenPlaying, prefs.sirenTone, prefs.sirenVolume]);
 
   const handleToggleBackgroundPush = useCallback(async () => {
+    const previousPayload =
+      backgroundPushStatus === 'subscribed'
+        ? await getCurrentPushSubscriptionPayload(prefs.monitoredDepartmentIds)
+        : null;
     const result =
       backgroundPushStatus === 'subscribed'
         ? await unsubscribeBackgroundPush()
@@ -383,6 +453,19 @@ export function useAlertEngine(
     const refreshed = await getBackgroundPushStatus();
     setBackgroundPushStatus(refreshed);
     setPushPermission(getNotificationPermissionState());
+    if (cloudUid) {
+      if (result.status === 'subscribed') {
+        const subPayload = await getCurrentPushSubscriptionPayload(prefs.monitoredDepartmentIds);
+        if (subPayload) {
+          await savePushSubscriptionToCloud(cloudUid, subPayload).catch(() => {});
+        }
+      } else if (previousPayload && result.ok) {
+        await removePushSubscriptionFromCloud(cloudUid, previousPayload.endpoint).catch(() => {});
+      }
+      void countPushSubscriptionsInCloud(cloudUid)
+        .then(setCloudPushSubsCount)
+        .catch(() => {});
+    }
     setToastNotice({
       title:
         result.status === 'subscribed'
@@ -393,7 +476,14 @@ export function useAlertEngine(
       body: result.message,
       severity: result.ok ? 'normal' : 'precaucion',
     });
-  }, [backgroundPushStatus, prefs.monitoredDepartmentIds]);
+  }, [backgroundPushStatus, prefs.monitoredDepartmentIds, cloudUid]);
+
+  const handleClearAlertLog = useCallback(() => {
+    setAlertLog([]);
+    if (cloudUid) {
+      void clearAlertHistoryInCloud(cloudUid).catch(() => {});
+    }
+  }, [cloudUid]);
 
   const resetSimCooldowns = useCallback((_scenario: SimulationScenario) => {
     simTracksRef.current = {};
@@ -411,10 +501,11 @@ export function useAlertEngine(
     sirenBlocked,
     pushPermission,
     backgroundPushStatus,
+    cloudPushSubsCount: cloudUid ? cloudPushSubsCount : 0,
     alertLog,
     toastNotice,
     setToastNotice,
-    clearAlertLog: () => setAlertLog([]),
+    clearAlertLog: handleClearAlertLog,
     handleRequestPush,
     handleSendTestPush,
     handleToggleBackgroundPush,

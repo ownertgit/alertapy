@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "RadarSnapshot": {
+      "title": "RadarSnapshot",
+      "description": "Shared compact RainViewer radar metadata snapshot for instant initial loading.",
+      "type": "object",
+      "properties": {
+        "snapshotType": { "type": "string", "enum": ["radar"], "maxLength": 16 },
+        "host": { "type": "string", "minLength": 12, "maxLength": 120, "pattern": "^https://([a-z0-9-]+\\.)?rainviewer\\.com$" },
+        "generated": { "type": "number" },
+        "frames": { "type": "array", "description": "Up to 30 radar frames containing time and path." },
+        "updatedAtMs": { "type": "number" },
+        "sourceLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["snapshotType", "host", "frames", "updatedAtMs", "sourceLabel", "updatedBy", "updatedAt"]
+    },
+    "RealEarthSnapshot": {
+      "title": "RealEarthSnapshot",
+      "description": "Shared GOES-19 SSEC RealEarth timestamps snapshot.",
+      "type": "object",
+      "properties": {
+        "snapshotType": { "type": "string", "enum": ["realearth"], "maxLength": 16 },
+        "products": { "type": "object", "description": "Map of NOAA/GOES product keys to arrays of timestamp strings." },
+        "updatedAtMs": { "type": "number" },
+        "sourceLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["snapshotType", "products", "updatedAtMs", "sourceLabel", "updatedBy", "updatedAt"]
+    },
+    "WeatherSummarySnapshot": {
+      "title": "WeatherSummarySnapshot",
+      "description": "Shared compact weather summary for Paraguay departments to accelerate startup paint.",
+      "type": "object",
+      "properties": {
+        "snapshotType": { "type": "string", "enum": ["weather_summary"], "maxLength": 24 },
+        "departmentCount": { "type": "number" },
+        "dataTimestampMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "sourceLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departments": { "type": "array", "description": "Up to 25 compact departmental weather snapshots." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["snapshotType", "departmentCount", "dataTimestampMs", "updatedAtMs", "sourceLabel", "updatedBy", "departments", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Private user-scoped alert preferences synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monitoredDepartmentIds": { "type": "array", "description": "Up to 25 monitored department IDs." },
+        "windGustThresholdKmh": { "type": "number" },
+        "rainThresholdMmh": { "type": "number" },
+        "heatThresholdC": { "type": "number" },
+        "uvThreshold": { "type": "number" },
+        "aqiThreshold": { "type": "number" },
+        "alertElectrocution": { "type": "boolean" },
+        "alertTornado": { "type": "boolean" },
+        "alertWind": { "type": "boolean" },
+        "alertFlood": { "type": "boolean" },
+        "alertHeat": { "type": "boolean" },
+        "alertUv": { "type": "boolean" },
+        "alertAirQuality": { "type": "boolean" },
+        "advanceAlertsEnabled": { "type": "boolean" },
+        "advanceLeadHours": { "type": "number" },
+        "sirenEnabled": { "type": "boolean" },
+        "sirenTone": { "type": "string", "enum": ["defensa_civil", "tornado_wail", "pulso_electrico"], "maxLength": 24 },
+        "sirenVolume": { "type": "number" },
+        "pushEnabled": { "type": "boolean" },
+        "autoSirenOnExtreme": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "monitoredDepartmentIds",
+        "windGustThresholdKmh",
+        "rainThresholdMmh",
+        "heatThresholdC",
+        "uvThreshold",
+        "aqiThreshold",
+        "alertElectrocution",
+        "alertTornado",
+        "alertWind",
+        "alertFlood",
+        "alertHeat",
+        "alertUv",
+        "alertAirQuality",
+        "advanceAlertsEnabled",
+        "advanceLeadHours",
+        "sirenEnabled",
+        "sirenTone",
+        "sirenVolume",
+        "pushEnabled",
+        "autoSirenOnExtreme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlertHistoryEntry": {
+      "title": "AlertHistoryEntry",
+      "description": "Immutable owner-scoped alert dispatch history entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["sin_datos", "normal", "precaucion", "peligro", "extremo"], "maxLength": 16 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "hazards": { "type": "array", "description": "Up to 12 hazard labels." },
+        "timestampLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "pushDispatched": { "type": "boolean" },
+        "sirenTriggered": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "departmentId",
+        "departmentName",
+        "severity",
+        "title",
+        "body",
+        "hazards",
+        "timestampLabel",
+        "pushDispatched",
+        "sirenTriggered",
+        "createdAt"
+      ]
+    },
+    "PushSubscriptionRecord": {
+      "title": "PushSubscriptionRecord",
+      "description": "Private owner-scoped Web Push subscription endpoint record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "endpoint": { "type": "string", "minLength": 12, "maxLength": 1000, "pattern": "^https://" },
+        "p256dh": { "type": "string", "minLength": 16, "maxLength": 256 },
+        "auth": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "monitoredDepartmentIds": { "type": "array", "description": "Up to 25 department IDs." },
+        "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "endpoint",
+        "p256dh",
+        "auth",
+        "monitoredDepartmentIds",
+        "deviceLabel",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed admin allowlist marker document.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      },
+      "required": ["enabled"]
+    }
+  },
+  "firestore": {
+    "/radarSnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/RadarSnapshot" },
+      "description": "Public read-only shared RainViewer metadata snapshot; admin writes only."
+    },
+    "/realEarthSnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/RealEarthSnapshot" },
+      "description": "Public read-only shared GOES-19 SSEC RealEarth timestamps snapshot; admin writes only."
+    },
+    "/weatherSnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/WeatherSummarySnapshot" },
+      "description": "Public read-only shared compact departmental weather summary; admin writes only."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Private owner-only alert threshold and siren preferences."
+    },
+    "/users/{userId}/alertHistory/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertHistoryEntry" },
+      "description": "Immutable private owner-only alert history log."
+    },
+    "/users/{userId}/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscriptionRecord" },
+      "description": "Private owner-only Web Push subscription records."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-managed admin markers; client writes denied."
+    }
+  }
+}

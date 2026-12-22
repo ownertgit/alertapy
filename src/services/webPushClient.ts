@@ -100,6 +100,7 @@ export async function subscribeBackgroundPush(
     }
   }
 
+  let createdSub: PushSubscription | null = null;
   try {
     const reg = await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
@@ -108,6 +109,7 @@ export async function subscribeBackgroundPush(
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(vapidKey),
       });
+      createdSub = sub;
     }
 
     const res = await postPushJson(`${getConfiguredPushApiBase()}/subscribe`, {
@@ -115,6 +117,9 @@ export async function subscribeBackgroundPush(
       monitoredDepartmentIds,
     });
     if (!res.ok) {
+      if (createdSub) {
+        await createdSub.unsubscribe().catch(() => {});
+      }
       return {
         ok: false,
         status: 'error',
@@ -129,6 +134,9 @@ export async function subscribeBackgroundPush(
         'Notificaciones en segundo plano activadas. Recibirás alertas del sistema incluso con la app cerrada (con el tono del dispositivo).',
     };
   } catch (err) {
+    if (createdSub) {
+      await createdSub.unsubscribe().catch(() => {});
+    }
     return {
       ok: false,
       status: 'error',
@@ -200,5 +208,46 @@ export async function syncBackgroundPushSubscription(
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function getCurrentPushSubscriptionPayload(
+  monitoredDepartmentIds: string[]
+): Promise<{
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  monitoredDepartmentIds: string[];
+  deviceLabel: string;
+  active: boolean;
+} | null> {
+  if (!isWebPushSupported()) return null;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return null;
+    const json = sub.toJSON();
+    const endpoint = typeof json.endpoint === 'string' ? json.endpoint : '';
+    const p256dh = typeof json.keys?.p256dh === 'string' ? json.keys.p256dh : '';
+    const authKey = typeof json.keys?.auth === 'string' ? json.keys.auth : '';
+    if (!endpoint.startsWith('https://') || p256dh.length < 16 || authKey.length < 8) return null;
+    const ua = navigator.userAgent || '';
+    const deviceLabel = /Android/i.test(ua)
+      ? 'Android PWA'
+      : /iPhone|iPad|iPod/i.test(ua)
+      ? 'iOS PWA'
+      : /Windows|Mac|Linux/i.test(ua)
+      ? 'Navegador Escritorio'
+      : 'Navegador PWA';
+    return {
+      endpoint,
+      p256dh,
+      auth: authKey,
+      monitoredDepartmentIds,
+      deviceLabel,
+      active: true,
+    };
+  } catch {
+    return null;
   }
 }

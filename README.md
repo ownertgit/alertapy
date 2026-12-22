@@ -14,7 +14,7 @@ Aplicación web progresiva (PWA) de monitoreo meteorológico en tiempo real, rad
 - **Herramientas de Análisis Pro:** Escalas cuantitativas (`mm/h`, `dBZ`, `°C` de tope nuboso), regla de medición de distancia con rumbo cardinal, panel de opacidad por capa, paleta accesible para daltonismo (Okabe-Ito / Plasma) y sincronización de estado en URL (`?tab=&dept=&lat=&lon=&z=&layer=&t=`).
 - **Seguridad y Frescura Operativa:** Pausa automática de sirena, notificaciones y avisos en pantalla cuando los datos meteorológicos superan 45 min de antigüedad o provienen de caché obsoleta; radar RainViewer desacoplado del límite 429 de Open-Meteo.
 - **Rendimiento Optimizado:** Cálculo de grilla interpolada delegado a Web Worker con memoria caché LRU (0 ms en cuadros ya visitados), mapa persistente entre pestañas y chunk principal de radar `≤ 125 kB` a 60 fps continuos.
-- **Operación 100 % Cliente Puro (PWA Offline):** Sin servidor backend intermedio ni almacenamiento de datos privados en la nube; funcionamiento autónomo con Service Worker (cachés separadas para datos JSON y tiles) y almacenamiento local (`IndexedDB` / `localStorage`).
+- **PWA Offline + Sincronización Opcional en Firestore:** Funciona de forma autónoma con Service Worker (cachés separadas para datos JSON y tiles) y `IndexedDB`/`localStorage`. Con **Firebase Firestore + Google Login**, acelera la carga con snapshots compartidos de radar/satélite y sincroniza preferencias, historial de alertas y suscripciones Web Push entre dispositivos.
 
 ---
 
@@ -70,13 +70,16 @@ VITE_ALLOW_SIMULATION="false"
 - `npm run dev` — Inicia el servidor de desarrollo Vite en el puerto 3000.
 - `npm run build` — Compila la aplicación, genera los chunks optimizados en `dist/` y estampa el hash del Service Worker.
 - `npm run lint` — Ejecuta verificación estricta de TypeScript (`tsc --noEmit`) y reglas de ESLint.
-- `npm test` — Ejecuta las 74 pruebas unitarias y de integración con el ejecutor nativo de Node.js (`node:test`).
+- `npm test` — Ejecuta las 89 pruebas unitarias y de integración con el ejecutor nativo de Node.js (`node:test`).
 - `npm run preview` — Sirve la versión compilada de producción localmente.
 
 ---
 
 ## Documentación Técnica Adicional
 
+- [Checklist de Producción en Vercel (`docs/VERCEL_PRODUCTION_CHECKLIST.md`)](./docs/VERCEL_PRODUCTION_CHECKLIST.md)
+- [Sincronización Automática con Firestore (`docs/FIREBASE_CRON_SYNC.md`)](./docs/FIREBASE_CRON_SYNC.md)
+- [Sirena en Segundo Plano y Web Push (`docs/BACKGROUND_SIREN_AND_PUSH.md`)](./docs/BACKGROUND_SIREN_AND_PUSH.md)
 - [Registro y Auditoría de Fuentes (`docs/DATA_SOURCES.md`)](./docs/DATA_SOURCES.md)
 - [Guía de Contingencias y Operación (`docs/RUNBOOK.md`)](./docs/RUNBOOK.md)
 

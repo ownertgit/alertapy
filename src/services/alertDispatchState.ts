@@ -26,7 +26,34 @@ export function loadPersistedAlertTracks(storage?: StorageLike | null): AlertTra
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return parsed as AlertTrackMap;
+    const sanitized: AlertTrackMap = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const track = value as Partial<DeptAlertTrack>;
+      if (
+        typeof track.lastSeverity !== 'string' ||
+        typeof track.peakSeverityInWindow !== 'string' ||
+        typeof track.lastDispatchedAt !== 'number' ||
+        !Number.isFinite(track.lastDispatchedAt)
+      ) {
+        continue;
+      }
+      sanitized[key] = {
+        lastSeverity: track.lastSeverity,
+        peakSeverityInWindow: track.peakSeverityInWindow,
+        activeHazards: Array.isArray(track.activeHazards)
+          ? track.activeHazards.filter((h): h is HazardType => typeof h === 'string')
+          : [],
+        hazardLastDispatchedAt:
+          track.hazardLastDispatchedAt &&
+          typeof track.hazardLastDispatchedAt === 'object' &&
+          !Array.isArray(track.hazardLastDispatchedAt)
+            ? track.hazardLastDispatchedAt
+            : {},
+        lastDispatchedAt: track.lastDispatchedAt,
+      };
+    }
+    return sanitized;
   } catch {
     return {};
   }

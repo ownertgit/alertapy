@@ -8,10 +8,11 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { PARAGUAY_DEPARTMENTS } from '../data/paraguayRegions';
-import type { UserAlertPreferences } from '../services/weatherService';
+import type { DepartmentWeather, RainViewerData, UserAlertPreferences } from '../services/weatherService';
 import type { AlertLogItem } from '../services/pushService';
 import { SirenAndAlertsHistoryPanel } from './SirenAndAlertsHistoryPanel';
 import { AlertThresholdsSection } from './AlertThresholdsSection';
+import { CloudSyncPanel } from './CloudSyncPanel';
 
 import type { BackgroundPushStatus } from '../services/webPushClient';
 
@@ -32,6 +33,11 @@ interface NotificationSettingsPanelProps {
   onTriggerInstall: () => void;
   onOpenAlarmDispatch: () => void;
   onOpenRiskAudit: () => void;
+  rawWeather: DepartmentWeather[];
+  radarData: RainViewerData | null;
+  cloudPrefsReady: boolean;
+  cloudPrefsError: string | null;
+  cloudPushSubsCount: number;
 }
 
 export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps> = ({
@@ -51,6 +57,11 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
   onTriggerInstall,
   onOpenAlarmDispatch,
   onOpenRiskAudit,
+  rawWeather,
+  radarData,
+  cloudPrefsReady,
+  cloudPrefsError,
+  cloudPushSubsCount,
 }) => {
   const toggleDept = (id: string) => {
     const exists = prefs.monitoredDepartmentIds.includes(id);
@@ -66,8 +77,15 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left 7 cols: PWA Install + Thresholds & Preferences */}
+      {/* Left 7 cols: Cloud Sync + PWA Install + Thresholds & Preferences */}
       <div className="lg:col-span-7 min-w-0 space-y-6">
+        <CloudSyncPanel
+          rawWeather={rawWeather}
+          radarData={radarData}
+          cloudPrefsReady={cloudPrefsReady}
+          cloudPrefsError={cloudPrefsError}
+          cloudPushSubsCount={cloudPushSubsCount}
+        />
         {!isPWAInstalled && (
           <section className="rounded-xl border border-cyan-500/40 bg-[#0B1524] p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">

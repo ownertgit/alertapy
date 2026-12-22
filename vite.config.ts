@@ -51,6 +51,9 @@ export default defineConfig(() => {
             if (id.includes('node_modules/leaflet/')) {
               return 'leaflet-vendor';
             }
+            if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) {
+              return 'firebase-vendor';
+            }
           },
         },
       },
